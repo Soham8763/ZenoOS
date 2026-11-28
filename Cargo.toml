@@ -16,3 +16,11 @@ opt-level = 3
 lto = true
 debug = 0
 strip = false
+
+# Boot-time exception self-tests (no dependencies). Each triggers one fatal
+# exception on purpose; used by scripts/qemu-test.sh. Never enable in normal builds.
+[features]
+selftest-de = []
+selftest-gp = []
+selftest-pf = []
+selftest-df = []

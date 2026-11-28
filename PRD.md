@@ -123,7 +123,7 @@ Unlike traditional bloated operating systems, ZenoOS strips away legacy baggage,
   * TSS setup with an IST stack to catch stack overflows and double faults.
   * IDT setup covering all 32 x86 CPU exceptions with formatted crash dumps.
   * Legacy 8259 PIC disabled; Local APIC mapped and calibrated.
-* **Verification Gate:** Deliberately triggering a breakpoint (`int3`) and page fault recovers cleanly; APIC timer fires regular ticks to serial output.
+* **Verification Gate:** Deliberately triggering a breakpoint (`int3`) returns cleanly (non-fatal); fatal exceptions (`#DE`, `#GP`, `#PF`, `#DF`) halt with a formatted crash dump (vector, error code, RIP, RSP, flags), `#DF` running on the dedicated IST1 stack; APIC timer fires regular ticks to serial output. Verified by `scripts/qemu-test.sh`. *(Wording corrected 2026-11-28: the earlier text said page faults "recover cleanly", but the implemented and intended behaviour is halt-with-dump; recovery requires the Phase 3+ VMM.)*
 
 ### Phase 3: Memory Subsystem (Physical, Virtual, Heap)
 * **Objective:** Provide robust dynamic memory management (`alloc`).

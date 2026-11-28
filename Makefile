@@ -7,12 +7,12 @@ ISO_DIR := build/iso_root
 LIMINE_SHARE ?= $(shell brew --prefix limine 2>/dev/null)/share/limine
 LIMINE_BIN ?= $(shell which limine 2>/dev/null)
 
-.PHONY: all build iso run clean
+.PHONY: all build iso run test clean
 
 all: iso
 
 build:
-	$(CARGO) build --release
+	$(CARGO) build --release $(if $(FEATURES),--features $(FEATURES))
 
 iso: build
 	@mkdir -p $(ISO_DIR)/boot $(ISO_DIR)/boot/limine $(ISO_DIR)/EFI/BOOT
@@ -50,6 +50,10 @@ iso: build
 
 run: iso
 	qemu-system-x86_64 -cpu max -cdrom $(ISO) -serial stdio -m 512M
+
+# Automated QEMU regression suite (see scripts/qemu-test.sh)
+test:
+	./scripts/qemu-test.sh
 
 clean:
 	$(CARGO) clean

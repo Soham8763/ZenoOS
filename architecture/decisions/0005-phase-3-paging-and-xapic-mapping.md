@@ -61,3 +61,38 @@ Furthermore, ZenoOS cannot rely on Limine's bootloader page tables permanently. 
 - Memory allocation test: dynamically allocate and verify `Vec<u8>`, `Box<[u64]>`, and `String`.
 - Memory boundary test: verify that writing to a non-present virtual page reliably triggers a formatted `#PF` crash dump.
 
+
+---
+
+## Amendment 1 — 2026-11-28 (project owner approved; original text above is unchanged)
+
+**Status of this amendment:** ACCEPTED by the project owner on 2026-11-28 (heap choice and the recommendation to amend). It refines the Decision section; it does not reverse it.
+
+**Review evidence.** The Context claim was reproduced on 2026-11-28: booting the Phase 2 ISO with QEMU `-cpu qemu64` takes `#PF` (error code `0x2`) at the first xAPIC register write through `0xffff8000fee00000`. It is tracked as the documented known failure `boot-qemu64` in `scripts/qemu-test.sh` (reported `XFAIL`).
+
+### A1. Kernel heap: hand-written, no external crate
+The heap is an in-tree free-list allocator with block coalescing behind `core::alloc::GlobalAlloc`, protected by the interrupt-safe `Spinlock`. `linked_list_allocator` and other heap crates are **not** used. This keeps the zero-dependency rule and removes a hard-to-reverse dependency choice. The heap MUST NOT be called from interrupt context.
+
+### A2. Paging details the original decision left implicit
+1. Before switching CR3, the kernel MUST ensure `EFER.NXE` (so NX bits take effect) and `CR0.WP` (so the kernel honours read-only pages) are set, and MUST NOT rely on Limine having set them.
+2. The kernel image's physical load address is obtained with Limine's executable-address request (to be added to `src/limine.rs`).
+3. Mappings: HHDM with 2 MiB pages; the kernel image per section with 4 KiB pages (`.text` R+X, `.rodata` R+NX, `.data`/`.bss` RW+NX); the framebuffer; the APIC page (PCD+PWT, uncached). The current kernel stack MUST be covered by the new tables before CR3 is loaded.
+4. Every mapped range is logged to serial before the switch to make a triple fault diagnosable.
+5. Limine bootloader-reclaimable memory MUST NOT be freed until the kernel has stopped using Limine's page tables and structures.
+6. The physical frame allocator is a bitmap sized by the highest usable physical address (not total RAM), uses checked arithmetic on all memory-map entries, and reserves the kernel, framebuffer, bootloader-reclaimable regions and the low 1 MiB.
+
+### A3. Lock order and out-of-memory behaviour
+- Lock order (outermost first): heap lock, then frame-allocator lock, then page-table lock. Code must not acquire them in any other order.
+- Allocation failure is reported to the caller (`None` / null from `GlobalAlloc`, `try_reserve` for collections). It must never corrupt allocator state. An unhandled failure through the default alloc-error path panics; the panic handler prints and halts.
+
+### A4. Extended verification plan (adds to the original)
+All checks run through `scripts/qemu-test.sh`:
+- `boot-qemu64` MUST change from `XFAIL` to `PASS` (xAPIC path works; ticks observed) while `boot-max` stays `PASS`.
+- Frame allocator: allocate/free/reuse, double-free rejected, alignment, exhaustion returns `None`, free-count consistent.
+- W^X: a write to `.text` and an instruction fetch from a data page each produce a formatted fault dump.
+- Heap: `Box`, `Vec<u8>`, `Box<[u64]>`, `String`, `BTreeMap`; allocate/free/coalesce stress with no leak; out-of-memory handled via `try_reserve`.
+- Regression: the `exc-de`, `exc-gp`, `exc-pf` and `exc-df` cases still pass after the CR3 switch.
+- A smoke boot on named physical hardware is required before claiming hardware support (debt item D-01 in `memory.md`).
+
+### A5. Wording correction
+"Requires careful page table manipulation in pure Rust assembly" should read: requires careful page-table manipulation in Rust, with minimal `unsafe` and a safety comment on every `unsafe` block.
