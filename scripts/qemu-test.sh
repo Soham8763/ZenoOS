@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# ZenoOS automated QEMU regression suite.
+#
+# Boots the kernel headless, captures COM1 to a log, and asserts on serial lines.
+# Each case rebuilds the ISO (optionally with a selftest-* Cargo feature).
+#
+# Case outcomes:
+#   PASS   expected result observed
+#   XFAIL  a KNOWN failure occurred exactly as documented (does not fail the suite)
+#   XPASS  a known failure unexpectedly passed -> fix the expectation (fails the suite)
+#   FAIL   anything else (fails the suite)
+#
+# Usage: scripts/qemu-test.sh [case-name ...]   (default: all cases)
+set -u
+ONLY="${*:-}"
+cd "$(dirname "$0")/.."
+
+LOG_DIR="${TMPDIR:-/tmp}/zenoos-qemu-test"
+mkdir -p "$LOG_DIR"
+TIMEOUT_S=${TIMEOUT_S:-25}
+RESULTS=()
+FAILED=0
+
+# run_qemu <cpu> <log> <wait-pattern>: boot headless, stop when pattern appears or on timeout.
+run_qemu() {
+  local cpu=$1 log=$2 until=$3
+  : > "$log"
+  qemu-system-x86_64 -cpu "$cpu" -cdrom zenoos.iso -serial "file:$log" \
+    -display none -no-reboot -m 512M >/dev/null 2>&1 &
+  local pid=$! waited=0
+  while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt $((TIMEOUT_S * 2)) ]; do
+    grep -qF -- "$until" "$log" 2>/dev/null && break
+    sleep 0.5; waited=$((waited + 1))
+  done
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+}
+
+# has <log> <fixed-string>
+has() { grep -qF -- "$2" "$1"; }
+
+# check_all <log> <string>...: echo the first missing string, return 1 if any is missing.
+check_all() {
+  local log=$1; shift
+  for s in "$@"; do
+    has "$log" "$s" || { echo "$s"; return 1; }
+  done
+  return 0
+}
+
+record() { RESULTS+=("$(printf '%-6s %-14s %s' "$1" "$2" "$3")"); [ "$1" = FAIL ] || [ "$1" = XPASS ] && FAILED=1; }
+
+# case_run <name> <cpu> <features> <expect: pass|xfail> <wait-pattern> <required...> -- <forbidden...>
+case_run() {
+  local name=$1 cpu=$2 features=$3 expect=$4 until=$5; shift 5
+  local req=() forb=() mode=req
+  for a in "$@"; do
+    if [ "$a" = "--" ]; then mode=forb; continue; fi
+    if [ $mode = req ]; then req+=("$a"); else forb+=("$a"); fi
+  done
+  if [ -n "${ONLY:-}" ] && ! echo " $ONLY " | grep -q " $name "; then return; fi
+
+  local log="$LOG_DIR/$name.log"
+  if ! make iso FEATURES="$features" >"$LOG_DIR/$name.build.log" 2>&1; then
+    record FAIL "$name" "build failed (see $LOG_DIR/$name.build.log)"; return
+  fi
+  run_qemu "$cpu" "$log" "$until"
+
+  local missing ok=1 bad=""
+  missing=$(check_all "$log" "${req[@]}") || ok=0
+  for f in "${forb[@]:-}"; do
+    [ -n "$f" ] && has "$log" "$f" && { ok=0; bad="forbidden line present: $f"; }
+  done
+
+  if [ "$expect" = pass ]; then
+    if [ $ok = 1 ]; then record PASS "$name" "cpu=$cpu"
+    else record FAIL "$name" "cpu=$cpu missing='${missing:-}' ${bad} (log: $log)"; fi
+  else
+    if [ $ok = 1 ]; then record XPASS "$name" "known failure no longer reproduces: update expectation"
+    elif has "$log" "Vec  : 0x0e  #PF" && has "$log" "xAPIC MMIO"; then
+      record XFAIL "$name" "cpu=$cpu known failure (ADR-0005): #PF in xAPIC path"
+    else record FAIL "$name" "cpu=$cpu failed differently from the documented #PF (log: $log)"; fi
+  fi
+}
+
+BOOT_COMMON=("[ZenoOS] GDT loaded" "[ZenoOS] IDT loaded" "Local APIC enabled"
+             "APIC timer calibrated" "#BP self-test passed" "[TICK] 3000 ms"
+             "Boot complete")
+FORBID=("KERNEL EXCEPTION" "KERNEL PANIC")
+
+# Phase 2 baseline: x2APIC path (QEMU -cpu max).
+case_run boot-max max "" pass "[TICK] 3000 ms" \
+  "${BOOT_COMMON[@]}" "x2APIC enabled" -- "${FORBID[@]}"
+
+# xAPIC MMIO path (no x2APIC). KNOWN FAILURE until Phase 3 step 3 maps the APIC page.
+# The case only counts as XFAIL if it fails with the documented #PF, not with anything else.
+case_run boot-qemu64 qemu64 "" xfail "KERNEL EXCEPTION" \
+  "${BOOT_COMMON[@]}" "xAPIC MMIO" -- "${FORBID[@]}"
+
+# Deliberate fatal exceptions: each must produce a formatted crash dump.
+case_run exc-de max selftest-de pass "KERNEL EXCEPTION" \
+  "[SELFTEST] triggering #DE" "Vec  : 0x00  #DE" "ErrC :" "RIP  :"
+case_run exc-gp max selftest-gp pass "KERNEL EXCEPTION" \
+  "[SELFTEST] triggering #GP" "Vec  : 0x0d  #GP"
+case_run exc-pf max selftest-pf pass "KERNEL EXCEPTION" \
+  "[SELFTEST] triggering #PF" "Vec  : 0x0e  #PF"
+case_run exc-df max selftest-df pass "KERNEL EXCEPTION" \
+  "[SELFTEST] triggering #DF" "Vec  : 0x08  #DF"
+
+# Restore a plain (feature-free) ISO so `make run` after the suite is unchanged.
+make iso >/dev/null 2>&1
+
+echo
+echo "=== ZenoOS QEMU test results ==="
+printf '%s\n' "${RESULTS[@]}"
+echo "logs: $LOG_DIR"
+[ "$FAILED" = 0 ] && echo "SUITE: OK" || echo "SUITE: FAILED"
+exit "$FAILED"
