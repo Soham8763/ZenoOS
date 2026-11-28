@@ -93,13 +93,14 @@ Unlike traditional bloated operating systems, ZenoOS strips away legacy baggage,
   * *Bare-metal Laptop:* Realtek RTL8111/8168/8411 PCI Express Gigabit Ethernet controller (standard on most older laptops).
 * **TCP/IP Stack:** Integration of `smoltcp` in `#![no_std]` mode, providing ARP, IPv4, TCP, and UDP sockets.
 
-### 3.6 Autonomous AI & Security Interface ("Jarvis")
-* **Architecture:** The AI does **not** live in kernel space (preserving crash-safety and determinism). It runs as a privileged user-level system daemon (`zenod`).
-* **System Call Interface:**
-  * `sys_net_listen(port)`: Bind server ports for remote interaction.
-  * `sys_audit_log(event)`: Capture security metrics, dropped packets, and unauthorized access attempts.
-  * `sys_packet_inject(raw_frame)`: Capability-gated raw packet transmission for network auditing and penetration testing.
-* **Remote Management:** Minimal HTTP/TLS or authenticated lightweight RPC listener allowing remote control from anywhere over the internet.
+### 3.6 Autonomous AI & Security Interface ("Zeno / Jarvis")
+* **Architecture:** AI logic and prompt evaluation execute strictly outside Ring 0 (preserving crash-safety and determinism). The userspace daemon (`zenod`) runs as an unprivileged or privilege-bounded process governed by kernel capability tokens.
+* **System Call & Capability Model (Ref: ADR-0002):**
+  * System calls accept kernel-managed, unforgeable capability handles rather than ambient authority or user-supplied permission strings.
+  * `sys_net_listen(port, cap_handle)`: Bind server ports for remote interaction under network capability scoping.
+  * `sys_audit_log(event_buf)`: Append security metrics, dropped packets, and capability access attempts to an in-kernel append-only log.
+  * *Deprecated:* Raw packet injection (`sys_packet_inject`) is deprecated; low-level network diagnostic frames require explicit, revocable, destination-scoped `CAP_NET_RAW_DIAGNOSTIC` handles.
+* **Remote Management:** Authenticated lightweight RPC listener communicating over versioned typed IPC contracts (Ref: ADR-0006).
 
 ---
 
@@ -152,14 +153,20 @@ Unlike traditional bloated operating systems, ZenoOS strips away legacy baggage,
   * Embedded HTTP / Echo server listening on port 80 / 8080.
 * **Verification Gate:** Pinging ZenoOS from the host macOS terminal succeeds (`ping 192.168...`), and `curl http://<ip>:8080` returns an HTML server status page.
 
-### Phase 6: Ring 3 Userspace, Security Capabilities & Jarvis AI Daemon
-* **Objective:** Separate kernel from user tasks and deploy the remote management AI service.
+### Phase 6: Ring 3 Userspace, Security Capabilities & Bootstrap AI Daemon
+* **Objective:** Separate kernel from user tasks and deploy the remote management AI service (`zenod`).
 * **Deliverables:**
   * Hardware MSR configuration for fast system calls (`syscall` / `sysret`).
   * Process isolation with unique PML4 address spaces for userspace binaries.
-  * Capability security tokens granting permission to bind ports or inspect network frames.
+  * Capability security tokens granting permission to bind ports or perform diagnostics (Ref: ADR-0002).
+  * Initial userspace binary delivery via Limine bootloader modules (initramfs) for early bootstrap execution (Ref: ADR-0003).
   * Integration with local LLM endpoint (Ollama daemon on the network or laptop).
-* **Verification Gate:** Userspace process runs in Ring 3; attempting unauthorized kernel access triggers General Protection Fault; Jarvis service receives and executes remote authenticated commands.
+* **Verification Gate:** Userspace process runs in Ring 3; attempting unauthorized kernel access triggers General Protection Fault; daemon service receives and executes remote authenticated commands without compromising kernel stability.
+
+### Phase 7 (Proposed): Persistent Storage & Encrypted Filesystem
+* **Objective:** Provide durable on-disk persistence for user data, encrypted keys, and memory indexes.
+* **Deliverables:** Block device layer (AHCI/NVMe), crash-consistent filesystem, user permissions, and encrypted secret store (Ref: ADR-0003).
+* **Verification Gate:** Data written to persistent storage survives reboot and passes integrity checks.
 
 ---
 

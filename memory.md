@@ -164,6 +164,28 @@
 
 ---
 
+### 📅 Entry 8: 2026-11-28 — Zeno Documentation Pack, ADRs 0001–0006 & Phase 2 Re-verification
+* **Phase:** Housekeeping between Phase 2 and Phase 3 (no kernel source changes).
+* **Phase 2 re-verification (current checkout, `main` @ `2e26cb3`):**
+  * Commands: `make iso`, then `qemu-system-x86_64 -cpu max -cdrom zenoos.iso -serial file:<log> -display none -m 512M` (headless, killed after 12 s; `make run` itself opens a GUI window and never exits).
+  * Result: serial log matched Entry 7 — GDT (7 entries, TSS, IST1), IDT (256 entries), PIC remap/mask, x2APIC enabled, APIC timer calibrated at 627500 ticks/10 ms, `#BP` self-test passed, `[TICK]` lines through 10000 ms (1000 ticks). No faults.
+  * Scope limit: QEMU with `-cpu max` only. xAPIC (MMIO) path and real hardware are **not** verified (see ADR-0005).
+* **Documentation pack added (`docs/zeno/`, v0.1, status PROPOSED BASELINE):**
+  * `00_MASTER_VISION` … `10_LONG_TERM_ROADMAP` (eleven manuals), plus `README.md` (reading order, evidence labels), `GLOSSARY.md`, `REQUIREMENT_TRACEABILITY.md`, `ADR_TEMPLATE.md`.
+  * Defines Zeno / Zeno Core / ZenoOS / Zeno Nodes, a two-track roadmap (Track A: ZenoOS phases; Track B: Zeno Core stages), and a Definition of Done. These are specifications/proposals, **not** implemented features.
+  * Root `AGENTS.md` (mandatory reading order, evidence rules, architecture invariants, ADR rules) and root `README.md` added.
+* **ADRs added (`architecture/decisions/`), each recorded with Status: ACCEPTED in its file:**
+  * 0001 Zeno Core separation (independent Rust project/boundary).
+  * 0002 Kernel-managed capabilities; `sys_packet_inject` deprecated in favour of scoped `CAP_NET_RAW_DIAGNOSTIC`.
+  * 0003 Bootstrap userspace via Limine modules (initramfs).
+  * 0004 Model gateway and dev-host inference budgets (<= 3B).
+  * 0005 Phase 3 kernel-owned paging and xAPIC MMIO mapping (APIC page 0xFEE00000, PCD/PWT). Records that MMIO access via the Limine HHDM page-faulted in Phase 2 (#PF err 0x2); x2APIC was used to avoid it.
+  * 0006 Versioned IPC ABI, kernel isolation, deterministic Guardian.
+* **`PRD.md` updated** to reference ADR-0002/0003/0006: capability-gated syscalls, `sys_packet_inject` deprecated, `zenod` unprivileged/privilege-bounded, Phase 6 initramfs delivery, proposed Phase 7 (storage).
+* **Open items carried forward:** ADR acceptance should be confirmed by the project owner; heap allocator choice (hand-written vs `linked_list_allocator`) is undecided and the latter would break the zero-dependency rule; Phase 3 not started.
+
+---
+
 ## 3. Phase-Wise Progress Tracker
 
 - [x] **Phase 0: Pre-study & Architectural Pivot** *(Completed: 2026-11-04)*
