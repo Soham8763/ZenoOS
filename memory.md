@@ -214,6 +214,18 @@
 
 ---
 
+### 📅 Entry 10: 2026-11-28 — ADR-0005 Review & Phase 3 Design Decisions
+* **Phase:** Pre-Phase-3 (documentation only; no kernel code changed).
+* **Decisions by the project owner:**
+  1. ADR-0005 accepted with **Amendment 1** (appended to the ADR; original text unchanged). It adds `EFER.NXE`/`CR0.WP` handling, the Limine executable-address request, the mapping plan (2 MiB HHDM, per-section W^X kernel, framebuffer, uncached APIC page), lock order, OOM behaviour, an extended verification plan and a wording fix.
+  2. **Kernel heap is hand-written** (in-tree free-list with coalescing). No `linked_list_allocator`; no new dependency.
+  3. First hardware target candidate: the owner's old HP Pavilion (4 GB RAM), to be tested when they are next at home. Model, CPU and firmware mode are **not yet recorded**. The development machine (Apple M2, arm64) cannot run ZenoOS.
+* **Evidence:** ADR-0005's context claim reproduced on 2026-11-28 (`-cpu qemu64` gives `#PF` err `0x2` in the xAPIC path; see Entry 9 and the `boot-qemu64` XFAIL).
+* **Debt register:** D-06 -> PARTIAL (0005 done); D-01 candidate hardware recorded.
+* **Next:** Phase 3 on a new, descriptively named branch (`feat/memory-management`), starting with the frame allocator.
+
+---
+
 ## 3. Phase-Wise Progress Tracker
 
 - [x] **Phase 0: Pre-study & Architectural Pivot** *(Completed: 2026-11-04)*
@@ -269,12 +281,12 @@
 
 | ID | Debt | Cost if deferred | Due (must be paid before) | Planned fix | Status |
 |---|---|---|---|---|---|
-| D-01 | **No physical-hardware testing.** All evidence is QEMU. APIC/PIT behaviour, framebuffer-only debug output (laptops rarely have COM1) and the RTL8111 NIC (Phase 5) are unvalidated. | **High.** A first boot after several phases can fail in many independent ways at once. | Smoke boot after **Phase 3**; NIC validation in **Phase 5** | Boot the ISO on one named laptop; record model, CPU, firmware mode (UEFI/BIOS) and result in `memory.md`. | OPEN |
+| D-01 | **No physical-hardware testing.** All evidence is QEMU. APIC/PIT behaviour, framebuffer-only debug output (laptops rarely have COM1) and the RTL8111 NIC (Phase 5) are unvalidated. | **High.** A first boot after several phases can fail in many independent ways at once. | Smoke boot after **Phase 3**; NIC validation in **Phase 5** | Boot the ISO on one named laptop; record model, CPU, firmware mode (UEFI/BIOS) and result in `memory.md`. **Candidate:** owner's old HP Pavilion (4 GB RAM), exact model/CPU/firmware mode not yet recorded; available when the owner is next at home. The development Mac is arm64 and cannot be a target. | OPEN |
 | D-02 | **ISR logging.** `apic_timer_handler` prints to serial from interrupt context (1/s). Safety depends on the spinlock disabling interrupts; unverified. | **High** once a preemptive scheduler exists: deadlock or jitter if a task holds the serial lock when the timer fires. | **Phase 4** start | Lock-free ring-buffer log written by ISRs, drained from the idle loop. | OPEN |
 | D-03 | **Single-core design.** BSP only; APIC timer calibrated once against the PIT; no per-CPU data. | **Medium-High.** Global "current task" style state is costly to untangle later. | Design rule in **Phase 4** (no SMP bring-up required) | Keep scheduler/current-task state behind an accessor that can become per-CPU. | OPEN |
 | D-04 | **No kernel-owned memory protection.** Runs on Limine's page tables and stack; no NX/W^X; xAPIC path crashes (`boot-qemu64` XFAIL). | Is Phase 3 itself. | **Phase 3** | ADR-0005 plan; `boot-qemu64` must flip XFAIL → PASS. | IN PROGRESS (planned) |
 | D-05 | **Hand-written Limine bindings**, unaudited vs spec; handshake continues with a warning if base revision is unsupported. New requests are needed (kernel address, modules, RSDP, maybe SMP). | **Medium.** Subtle ABI mistakes are hard to diagnose (Phase 1's constant-folding bug was this class). | Each new request, when added | Check each struct against the Limine spec; use volatile reads; add a boot assertion per request. | OPEN (ongoing) |
-| D-06 | **ADRs 0001-0006 unreviewed.** Marked ACCEPTED but drafted during the documentation audit; owner confirmation outstanding. 0002 (capabilities) and 0003 (initramfs) are hard to reverse. | **Medium**, asymmetric: cheap to review now, costly to rework after Phase 6. | 0005 before **Phase 3**; 0002/0003/0006 before **Phase 4** | Project owner reviews each ADR; record the decision and date in the ADR and here. | OPEN |
+| D-06 | **ADRs 0001-0006 unreviewed.** Marked ACCEPTED but drafted during the documentation audit; owner confirmation outstanding. 0002 (capabilities) and 0003 (initramfs) are hard to reverse. | **Medium**, asymmetric: cheap to review now, costly to rework after Phase 6. | 0005 before **Phase 3**; 0002/0003/0006 before **Phase 4** | Project owner reviews each ADR; record the decision and date in the ADR and here. **ADR-0005 reviewed 2026-11-28: accepted with Amendment 1.** 0001-0004 and 0006 still pending. | PARTIAL (0005 done) |
 | D-07 | **Fatal faults always halt.** Correct for kernel faults; a Ring 3 fault must kill only the process (ADR-0006). | **Medium**, planned work. | **Phase 6** | Per-process fault handling in the exception path once Ring 3 exists. | OPEN (planned) |
 | D-08 | **Panic handler prints only the message.** PRD §2.1 promises stack traces and register state; exception dumps have registers but no backtrace. | **Low.** A few hours; value rises with Phase 4 debugging. | First hard-to-debug panic, or **Phase 4** | `-C force-frame-pointers`, frame-pointer stack walker, register dump in the panic path. | OPEN |
 | D-09 | **No host-side unit tests**; only in-QEMU checks. | **Low-Medium.** Pure-logic bugs (bitmap, free list) take longer to find by booting. | **Phase 3** (design for it) | Keep allocator/bitmap logic hardware-free so it can be unit-tested on the host. | OPEN |
