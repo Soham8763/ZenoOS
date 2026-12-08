@@ -6,4 +6,8 @@
 //! code stays in the kernel binary and is covered by `scripts/qemu-test.sh`.
 #![no_std]
 
+#[cfg(test)]
+extern crate std;
+
 pub mod addr;
+pub mod frame;
