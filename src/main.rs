@@ -4,6 +4,7 @@
 mod arch;
 mod font;
 mod limine;
+mod mm;
 mod serial;
 mod sync;
 mod writer;
@@ -168,15 +169,40 @@ pub extern "C" fn _start() -> ! {
     // 2. Load the Interrupt Descriptor Table (IDT).
     arch::x86_64::idt::init_idt();
 
-    // 3. Initialize the Local APIC (masks PIC, enables APIC, programs timer).
+    // 3. Phase 3 step 1: physical frame allocator (bitmap built from the Limine memory map).
     let hhdm_offset = HHDM_OFFSET.load(Ordering::Relaxed);
+    if hhdm_offset == 0 {
+        panic!("HHDM offset missing: cannot initialise the frame allocator");
+    }
+    let memmap = MEMMAP_REQUEST.response().expect("memory map missing: cannot initialise the frame allocator");
+    let frame_stats = match mm::frame::init(memmap.entries(), hhdm_offset) {
+        Ok(s) => s,
+        Err(e) => panic!("frame allocator init failed: {:?}", e),
+    };
+    serial_println!(
+        "[ZenoOS] Frame allocator: {} frames tracked ({} MiB), {} free ({} MiB), bitmap {} KiB @ phys {:#x}.",
+        frame_stats.total_frames,
+        frame_stats.total_frames * 4096 / (1024 * 1024),
+        frame_stats.free_frames,
+        frame_stats.free_frames * 4096 / (1024 * 1024),
+        frame_stats.bitmap_bytes / 1024,
+        frame_stats.bitmap_phys
+    );
+    kprintln!(
+        "[+] Frames:   {} MiB free of {} MiB tracked",
+        frame_stats.free_frames * 4096 / (1024 * 1024),
+        frame_stats.total_frames * 4096 / (1024 * 1024)
+    );
+    mm::frame::selftest(memmap.entries(), &frame_stats);
+
+    // 4. Initialize the Local APIC (masks PIC, enables APIC, programs timer).
     if hhdm_offset != 0 {
         arch::x86_64::apic::init_apic(hhdm_offset);
     } else {
         serial_println!("[ZenoOS WARN] HHDM offset is 0 — skipping APIC init.");
     }
 
-    // 4. Enable hardware interrupts.  From this point on the CPU will service
+    // 5. Enable hardware interrupts.  From this point on the CPU will service
     //    the APIC timer and PS/2 keyboard IRQs.
     unsafe { asm!("sti", options(nomem, nostack)) };
     serial_println!("[ZenoOS] Hardware interrupts ENABLED.  Phase 2 active.");

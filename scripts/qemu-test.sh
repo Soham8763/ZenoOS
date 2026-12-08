@@ -76,13 +76,17 @@ case_run() {
     else record FAIL "$name" "cpu=$cpu missing='${missing:-}' ${bad} (log: $log)"; fi
   else
     if [ $ok = 1 ]; then record XPASS "$name" "known failure no longer reproduces: update expectation"
-    elif has "$log" "Vec  : 0x0e  #PF" && has "$log" "xAPIC MMIO"; then
+    elif has "$log" "Vec  : 0x0e  #PF" && has "$log" "xAPIC MMIO" && check_all "$log" "${PRE_APIC[@]}" >/dev/null; then
       record XFAIL "$name" "cpu=$cpu known failure (ADR-0005): #PF in xAPIC path"
     else record FAIL "$name" "cpu=$cpu failed differently from the documented #PF (log: $log)"; fi
   fi
 }
 
-BOOT_COMMON=("[ZenoOS] GDT loaded" "[ZenoOS] IDT loaded" "Local APIC enabled"
+# Lines printed before the APIC is touched: must appear even in the known-failing xAPIC case.
+PRE_APIC=("[ZenoOS] GDT loaded" "[ZenoOS] IDT loaded" "[ZenoOS] Frame allocator:"
+          "[TEST] frame-alloc ... PASS")
+
+BOOT_COMMON=("${PRE_APIC[@]}" "Local APIC enabled"
              "APIC timer calibrated" "[TEST] spinlock-irq ... PASS" "#BP self-test passed" "[TICK] 3000 ms"
              "Boot complete")
 FORBID=("KERNEL EXCEPTION" "KERNEL PANIC")
