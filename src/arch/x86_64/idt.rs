@@ -34,6 +34,7 @@ pub struct IdtEntry {
 }
 
 const GATE_INTERRUPT: u8 = 0x8E; // present, DPL 0, 64-bit interrupt gate
+#[allow(dead_code)] // trap gates are not used yet
 const GATE_TRAP: u8 = 0x8F;      // present, DPL 0, 64-bit trap gate (don't mask IF)
 const GATE_INT_DPL3: u8 = 0xEE;  // present, DPL 3, 64-bit interrupt gate (for int3 from user)
 
@@ -429,11 +430,11 @@ pub fn init_idt() {
 
         // Load IDTR
         IDTR.limit = (core::mem::size_of::<[IdtEntry; 256]>() - 1) as u16;
-        IDTR.base = IDT.as_ptr() as u64;
+        IDTR.base = core::ptr::addr_of!(IDT) as u64;
 
         asm!(
             "lidt [{idtr}]",
-            idtr = in(reg) &IDTR as *const _,
+            idtr = in(reg) core::ptr::addr_of!(IDTR),
             options(nostack),
         );
     }

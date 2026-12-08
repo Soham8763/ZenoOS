@@ -5,6 +5,11 @@ edition = "2021"
 
 [dependencies]
 
+# Hardware-free kernel logic, unit-testable on the host (`make unit-test`).
+[lib]
+name = "kcore"
+path = "src/kcore/lib.rs"
+
 [profile.dev]
 panic = "abort"
 debug = 1
