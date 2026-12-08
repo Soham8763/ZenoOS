@@ -53,14 +53,14 @@ unsafe fn io_wait() { outb(0x80, 0); }
 // ── MSR helpers ───────────────────────────────────────────────────────────────
 
 #[inline(always)]
-unsafe fn rdmsr(msr: u32) -> u64 {
+pub(crate) unsafe fn rdmsr(msr: u32) -> u64 {
     let lo: u32; let hi: u32;
     asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi, options(nomem, nostack, preserves_flags));
     ((hi as u64) << 32) | lo as u64
 }
 
 #[inline(always)]
-unsafe fn wrmsr(msr: u32, val: u64) {
+pub(crate) unsafe fn wrmsr(msr: u32, val: u64) {
     asm!("wrmsr", in("ecx") msr, in("eax") val as u32, in("edx") (val >> 32) as u32, options(nomem, nostack, preserves_flags));
 }
 

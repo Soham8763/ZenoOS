@@ -84,7 +84,8 @@ case_run() {
 
 # Lines printed before the APIC is touched: must appear even in the known-failing xAPIC case.
 PRE_APIC=("[ZenoOS] GDT loaded" "[ZenoOS] IDT loaded" "[ZenoOS] Frame allocator:"
-          "[TEST] frame-alloc ... PASS")
+          "[TEST] frame-alloc ... PASS" "CR3 switched to kernel-owned page tables"
+          "[TEST] paging ... PASS")
 
 BOOT_COMMON=("${PRE_APIC[@]}" "Local APIC enabled"
              "APIC timer calibrated" "[TEST] spinlock-irq ... PASS" "#BP self-test passed" "[TICK] 3000 ms"
@@ -109,6 +110,15 @@ case_run exc-pf max selftest-pf pass "KERNEL EXCEPTION" \
   "[SELFTEST] triggering #PF" "Vec  : 0x0e  #PF"
 case_run exc-df max selftest-df pass "KERNEL EXCEPTION" \
   "[SELFTEST] triggering #DF" "Vec  : 0x08  #DF"
+
+# W^X / NX enforcement by the kernel-owned page tables (error codes are architectural):
+#   0x3  = protection violation on a write (P|W);  0x11 = protection violation on an instruction fetch (P|I/D).
+case_run exc-wx-text max selftest-wx-text pass "KERNEL EXCEPTION" \
+  "[SELFTEST] writing to kernel .text" "Vec  : 0x0e  #PF" "ErrC : 0x0000000000000003"
+case_run exc-wx-rodata max selftest-wx-rodata pass "KERNEL EXCEPTION" \
+  "[SELFTEST] writing to kernel .rodata" "Vec  : 0x0e  #PF" "ErrC : 0x0000000000000003"
+case_run exc-nx-exec max selftest-nx-exec pass "KERNEL EXCEPTION" \
+  "[SELFTEST] executing from a non-executable data page" "Vec  : 0x0e  #PF" "ErrC : 0x0000000000000011"
 
 # Restore a plain (feature-free) ISO so `make run` after the suite is unchanged.
 make iso >/dev/null 2>&1

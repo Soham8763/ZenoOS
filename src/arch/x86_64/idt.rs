@@ -164,6 +164,13 @@ pub extern "C" fn exception_common(vector: u64, frame: *const ExceptionFrame) {
     crate::serial_println!("╠══════════════════════════════════════════════╣");
     crate::serial_println!("║  Vec  : {:#04x}  {}", vector, name);
     crate::serial_println!("║  ErrC : {:#018x}", frame.error_code);
+    if vector == 14 {
+        // CR2 holds the faulting virtual address of a page fault.
+        let cr2: u64;
+        // SAFETY: reads CR2 only.
+        unsafe { core::arch::asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
+        crate::serial_println!("║  CR2  : {:#018x}", cr2);
+    }
     crate::serial_println!("║  RIP  : {:#018x}", frame.rip);
     crate::serial_println!("║  CS   : {:#06x}", frame.cs);
     crate::serial_println!("║  RSP  : {:#018x}", frame.rsp);

@@ -35,7 +35,7 @@ pub struct FrameStats {
     pub bitmap_bytes: usize,
 }
 
-/// Frame allocator state. Lock order: acquired after the heap lock, before page-table locks.
+/// Frame allocator state. Lock order: innermost (after the heap and page-table locks).
 static FRAMES: Spinlock<Option<FrameBitmap<'static>>> = Spinlock::new(None);
 
 /// The part of a memory-map entry the allocator may use, as `(first_page_address, page_count)`.
