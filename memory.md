@@ -261,6 +261,27 @@
 
 ---
 
+### 📅 Entry 13: 2026-12-08 — Phase 3 Step 2: Kernel-Owned Page Tables & W^X (branch `feat/memory-management`)
+* **Phase:** 3, step 2 of 4. Steps 3 (xAPIC mapping) and 4 (heap) are NOT started.
+* **ADR:** ADR-0005 Amendment 1 (A2) implemented; **Amendment 2** added (lock order corrected to heap -> page tables -> frames; kernel image not aliased in the HHDM; whole-image coverage check).
+* **Built:**
+  * `src/kcore/paging.rs` (hardware-free): `PageTables<M: PhysMem>` with `map_4k`, `map_2m`, `map_range` (2 MiB where both addresses are aligned), `unmap`, `protect`, `translate`. Enforces canonical + alignment + 52-bit physical checks, an allow-list of leaf flags, and **W^X at map and protect time**. Intermediate tables are permissive; leaves decide permissions; empty tables are never freed. Host-tested against a fake physical memory.
+  * `src/mm/paging.rs`: builds the tables (HHDM for USABLE/bootloader-reclaimable/framebuffer/ACPI as RW+NX, kernel image per section: text R+X, rodata R+NX, data/bss RW+NX), runs a **pre-flight** that resolves code, `.rodata`, `.data`, `.bss`, the live stack, the Limine memmap response and the framebuffer in the NEW tables before switching, then sets `EFER.NXE` and `CR0.WP` and loads CR3. Every mapped range is logged as `[MAP]`.
+  * `src/limine.rs`: Executable Address request; `linker.ld`: page-aligned section symbols.
+  * Page-fault dumps now print `CR2`.
+  * Boot order: frame allocator -> page tables + CR3 switch -> APIC -> `sti`.
+* **Bug found by running it:** first boot after the switch took a `#PF` (CR2 `0xffffffff80010008`, just past `__data_end`). Cause: an orphan 16-byte `.got` section after `.bss`; the compiler turned `write_bytes` into an indirect `memset` call through it. Pre-flight did not catch it because it probes specific addresses. Fix: `.got` folded into `.data` in `linker.ld`, plus a boot-time comparison of the mapped image size with the bootloader's `KERNEL_AND_MODULES` entry (`kernel image extent matches the bootloader memory-map entry (68 KiB)`). Both are recorded in ADR-0005 Amendment 2 (B3).
+* **Evidence (2026-12-08):**
+  * `make unit-test`: 35 passed, 0 failed (15 new paging tests incl. W^X rejection, huge/4K conflicts, out-of-frames atomicity, and a 30,000-step random run against a reference model).
+  * `./scripts/qemu-test.sh`: boot-max PASS; boot-qemu64 XFAIL (now faults at `CR2 = 0xffff8000fee000f0`, the APIC spurious register in an unmapped page, after CR3 switch and `[TEST] paging ... PASS`); exc-de/gp/pf/df PASS; **exc-wx-text PASS (ErrC 0x3, CR2 inside .text)**; **exc-wx-rodata PASS (ErrC 0x3, CR2 inside .rodata)**; **exc-nx-exec PASS (ErrC 0x11, RIP == CR2 inside .data)**; `SUITE: OK`.
+  * Serial: 8 HHDM ranges, kernel text 44 KiB / rodata 12 KiB / data 12 KiB mapped, 7 `[PREFLIGHT]` probes `ok`, `CR3 switched ... (root 0x108000); NX and WP enforced`, 16 `[TEST] paging` checks `PASS`.
+  * `cargo build --release`: 0 warnings.
+* **Not verified:** real hardware (D-01); machines with sparse/large (> 4 GiB) memory maps; 1 GiB pages (never created); behaviour with `EFER.NXE` unsupported (all x86_64 CPUs here have it; not checked via CPUID); framebuffer is mapped plain write-back, not write-combining (performance only).
+* **Known limits:** Limine's bootloader-reclaimable memory (its old page tables, stack, responses) stays mapped and reserved; reclaiming it is deferred. The kernel still runs on Limine's stack.
+* **Next:** step 3: map the APIC page uncached (PCD+PWT) and use it in `apic.rs`; `boot-qemu64` must flip from XFAIL to PASS.
+
+---
+
 ## 3. Phase-Wise Progress Tracker
 
 - [x] **Phase 0: Pre-study & Architectural Pivot** *(Completed: 2026-11-04)*
@@ -287,7 +308,7 @@
 
 - [ ] **Phase 3: Physical & Virtual Memory Management** *(UP NEXT)*
   - [x] Physical Frame Allocator (Bitmap Allocator from Limine memory map). *(2026-12-08, Entry 12)*
-  - [ ] Virtual Memory Paging manager using Limine HHDM.
+  - [x] Virtual Memory Paging manager using Limine HHDM. *(kernel-owned page tables + W^X, 2026-12-08, Entry 13)*
   - [ ] Kernel Heap Allocator (`linked_list_allocator`) enabling `alloc` (`Box`, `Vec`, `String`).
 
 - [ ] **Phase 4: Preemptive Multitasking & Context Switching**
@@ -319,8 +340,8 @@
 | D-01 | **No physical-hardware testing.** All evidence is QEMU. APIC/PIT behaviour, framebuffer-only debug output (laptops rarely have COM1) and the RTL8111 NIC (Phase 5) are unvalidated. | **High.** A first boot after several phases can fail in many independent ways at once. | Smoke boot after **Phase 3**; NIC validation in **Phase 5** | Boot the ISO on one named laptop; record model, CPU, firmware mode (UEFI/BIOS) and result in `memory.md`. **Candidate:** owner's old HP Pavilion (4 GB RAM), exact model/CPU/firmware mode not yet recorded; available when the owner is next at home. The development Mac is arm64 and cannot be a target. | OPEN |
 | D-02 | **ISR logging.** `apic_timer_handler` prints to serial from interrupt context (1/s). **2026-12-08 finding:** the `Spinlock` did NOT disable interrupts (PRD 3.4 and this log claimed it did); fixed in `9384670` with a boot self-test. Serial output takes no lock, so the timer ISR cannot deadlock today; the exception handlers print via `kprintln!` (console lock), so a fault while the console lock is held would still deadlock. | **High** once a preemptive scheduler exists: deadlock or jitter if a task holds the serial lock when the timer fires. | **Phase 4** start | Lock-free ring-buffer log written by ISRs, drained from the idle loop. | OPEN |
 | D-03 | **Single-core design.** BSP only; APIC timer calibrated once against the PIT; no per-CPU data. | **Medium-High.** Global "current task" style state is costly to untangle later. | Design rule in **Phase 4** (no SMP bring-up required) | Keep scheduler/current-task state behind an accessor that can become per-CPU. | OPEN |
-| D-04 | **No kernel-owned memory protection.** Runs on Limine's page tables and stack; no NX/W^X; xAPIC path crashes (`boot-qemu64` XFAIL). | Is Phase 3 itself. | **Phase 3** | ADR-0005 plan; `boot-qemu64` must flip XFAIL → PASS. | IN PROGRESS (step 1 of 4 done 2026-12-08) |
-| D-05 | **Hand-written Limine bindings**, unaudited vs spec; handshake continues with a warning if base revision is unsupported. New requests are needed (kernel address, modules, RSDP, maybe SMP). | **Medium.** Subtle ABI mistakes are hard to diagnose (Phase 1's constant-folding bug was this class). | Each new request, when added | Check each struct against the Limine spec; use volatile reads; add a boot assertion per request. | OPEN (ongoing) |
+| D-04 | **No kernel-owned memory protection.** Runs on Limine's page tables and stack; no NX/W^X; xAPIC path crashes (`boot-qemu64` XFAIL). | Is Phase 3 itself. | **Phase 3** | ADR-0005 plan; `boot-qemu64` must flip XFAIL → PASS. | IN PROGRESS (steps 1-2 of 4 done 2026-12-08) |
+| D-05 | **Hand-written Limine bindings**, unaudited vs spec; handshake continues with a warning if base revision is unsupported. New requests are needed (kernel address, modules, RSDP, maybe SMP). | **Medium.** Subtle ABI mistakes are hard to diagnose (Phase 1's constant-folding bug was this class). | Each new request, when added | Check each struct against the Limine spec; use volatile reads; add a boot assertion per request. Executable-address request added 2026-12-08 and cross-checked at boot (virtual base equals the linker's, image fits the memory-map entry). | OPEN (ongoing) |
 | D-06 | **ADRs 0001-0006 unreviewed.** Marked ACCEPTED but drafted during the documentation audit; owner confirmation outstanding. 0002 (capabilities) and 0003 (initramfs) are hard to reverse. | **Medium**, asymmetric: cheap to review now, costly to rework after Phase 6. | 0005 before **Phase 3**; 0002/0003/0006 before **Phase 4** | Project owner reviews each ADR; record the decision and date in the ADR and here. **ADR-0005 reviewed 2026-11-28: accepted with Amendment 1.** 0001-0004 and 0006 still pending. | PARTIAL (0005 done) |
 | D-07 | **Fatal faults always halt.** Correct for kernel faults; a Ring 3 fault must kill only the process (ADR-0006). | **Medium**, planned work. | **Phase 6** | Per-process fault handling in the exception path once Ring 3 exists. | OPEN (planned) |
 | D-08 | **Panic handler prints only the message.** PRD §2.1 promises stack traces and register state; exception dumps have registers but no backtrace. | **Low.** A few hours; value rises with Phase 4 debugging. | First hard-to-debug panic, or **Phase 4** | `-C force-frame-pointers`, frame-pointer stack walker, register dump in the panic path. | OPEN |

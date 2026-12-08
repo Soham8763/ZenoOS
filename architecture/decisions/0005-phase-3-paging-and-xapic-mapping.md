@@ -96,3 +96,24 @@ All checks run through `scripts/qemu-test.sh`:
 
 ### A5. Wording correction
 "Requires careful page table manipulation in pure Rust assembly" should read: requires careful page-table manipulation in Rust, with minimal `unsafe` and a safety comment on every `unsafe` block.
+
+---
+
+## Amendment 2 — 2026-12-08 (corrections found while implementing step 2; accepted by the project owner's standing instruction to implement Amendment 1)
+
+**Status of this amendment:** ACCEPTED as an implementation correction. It supersedes A3's lock order and records two design choices made during step 2. Original text and Amendment 1 are unchanged.
+
+### B1. Lock order corrected (supersedes A3)
+Amendment 1 A3 stated "heap, then frame allocator, then page tables". That order is not implementable: page-table code allocates table frames while holding the page-table lock, so the frame lock must be innermost. **Corrected order (outermost first): heap lock, then page-table lock, then frame-allocator lock.** The heap grows by mapping pages (page tables) which allocates frames, matching this order. None of these locks may be taken from an ISR. `src/mm/mod.rs` documents the order.
+
+### B2. The kernel image is not mapped through the HHDM
+The HHDM maps USABLE, bootloader-reclaimable, framebuffer and ACPI memory read-write and non-executable. `KERNEL_AND_MODULES` is excluded so there is no writable alias of `.text`, which would defeat W^X. Phase 6 must map initramfs modules explicitly. Reserved/MMIO memory is not mapped until a driver requests it (step 3 adds the APIC page).
+
+### B3. Whole-image coverage is checked, not assumed
+Implementation found a real fault: an orphan `.got` section (16 bytes) was placed after `.bss`, outside the mapped section range, and a compiler-generated `memset` call through it page-faulted after the CR3 switch. The linker script now places `.got` inside `.data`, and `mm::paging::build` compares the mapped image size with the bootloader's `KERNEL_AND_MODULES` entry and logs any difference. The pre-flight probes specific addresses; it cannot prove whole-image coverage, which is why this separate check exists.
+
+### B4. Verification added for step 2 (all in `scripts/qemu-test.sh`)
+- `exc-wx-text`, `exc-wx-rodata`: a write faults with error code `0x3` after the switch.
+- `exc-nx-exec`: instruction fetch from `.data` faults with error code `0x11`.
+- 16 live checks (`[TEST] paging`): CR3/NXE/WP state, per-section access, HHDM alias, map/protect/unmap/W^X-rejection on a scratch page.
+- Page-fault dumps now include `CR2`.
