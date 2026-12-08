@@ -83,7 +83,7 @@ case_run() {
 }
 
 BOOT_COMMON=("[ZenoOS] GDT loaded" "[ZenoOS] IDT loaded" "Local APIC enabled"
-             "APIC timer calibrated" "#BP self-test passed" "[TICK] 3000 ms"
+             "APIC timer calibrated" "[TEST] spinlock-irq ... PASS" "#BP self-test passed" "[TICK] 3000 ms"
              "Boot complete")
 FORBID=("KERNEL EXCEPTION" "KERNEL PANIC")
 

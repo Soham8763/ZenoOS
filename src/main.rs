@@ -180,6 +180,13 @@ pub extern "C" fn _start() -> ! {
     //    the APIC timer and PS/2 keyboard IRQs.
     unsafe { asm!("sti", options(nomem, nostack)) };
     serial_println!("[ZenoOS] Hardware interrupts ENABLED.  Phase 2 active.");
+
+    // Spinlocks must disable interrupts while held (see src/sync.rs).
+    if sync::selftest() {
+        serial_println!("[TEST] spinlock-irq ... PASS");
+    } else {
+        serial_println!("[TEST] spinlock-irq ... FAIL");
+    }
     kprintln!("[+] Phase 2: GDT/IDT/APIC active.  Interrupts ENABLED.");
 
     // ── Trigger a software breakpoint to verify IDT ──────────────────────────
