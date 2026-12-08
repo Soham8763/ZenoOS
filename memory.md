@@ -226,6 +226,22 @@
 
 ---
 
+### 📅 Entry 11: 2026-12-08 — Last Pre-Phase-3 Setup (branch `feat/memory-management`)
+* **Phase:** Pre-Phase-3 housekeeping. PR #3 (hardening + ADR-0005 Amendment 1) was merged to `main` as `62ce48b` before this work.
+* **Changes:**
+  * Compiler warnings 10 -> 0. Six `static_mut_refs` lints in `gdt.rs`/`idt.rs` fixed with `core::ptr::addr_of!` (no reference to a `static mut` is created; behaviour unchanged). Four unused constants (`USER_CODE_SEL`, `USER_DATA_SEL`, `FLAG_GRAN`, `GATE_TRAP`) kept with `#[allow(dead_code)]` and a reason.
+  * New in-package library crate `kcore` (`src/kcore/`, `#![no_std]`, no dependencies) for hardware-free logic. Seeded with `addr.rs`: `align_up` (overflow-checked), `align_down`, `is_aligned`, `range_to_whole_pages`, which the frame allocator needs for untrusted memory-map entries.
+  * `make unit-test` runs the `kcore` tests on the host (`cargo test --lib --target <host>`). `Cargo.toml` gained a `[lib]` section; `main.rs` is untouched.
+* **Evidence (2026-12-08):**
+  * `cargo build --release`: 0 warnings.
+  * `make unit-test`: 6 passed, 0 failed (aarch64-apple-darwin host).
+  * `./scripts/qemu-test.sh`: boot-max PASS, boot-qemu64 XFAIL (known), exc-de/gp/pf/df PASS, `SUITE: OK` (run after the warning fixes and again after adding the lib crate).
+  * `target/` size 2.5 MB.
+* **Debt register:** D-09 -> PARTIAL (harness done). Open before Phase 3: nothing blocking. D-01 (hardware boot) waits for the HP Pavilion; D-06 for ADRs 0001-0004 and 0006 is due before Phase 4.
+* **Next:** Phase 3 step 1, the frame allocator (`src/mm/frame.rs`), with logic in `kcore` where it is hardware-free.
+
+---
+
 ## 3. Phase-Wise Progress Tracker
 
 - [x] **Phase 0: Pre-study & Architectural Pivot** *(Completed: 2026-11-04)*
@@ -289,13 +305,13 @@
 | D-06 | **ADRs 0001-0006 unreviewed.** Marked ACCEPTED but drafted during the documentation audit; owner confirmation outstanding. 0002 (capabilities) and 0003 (initramfs) are hard to reverse. | **Medium**, asymmetric: cheap to review now, costly to rework after Phase 6. | 0005 before **Phase 3**; 0002/0003/0006 before **Phase 4** | Project owner reviews each ADR; record the decision and date in the ADR and here. **ADR-0005 reviewed 2026-11-28: accepted with Amendment 1.** 0001-0004 and 0006 still pending. | PARTIAL (0005 done) |
 | D-07 | **Fatal faults always halt.** Correct for kernel faults; a Ring 3 fault must kill only the process (ADR-0006). | **Medium**, planned work. | **Phase 6** | Per-process fault handling in the exception path once Ring 3 exists. | OPEN (planned) |
 | D-08 | **Panic handler prints only the message.** PRD §2.1 promises stack traces and register state; exception dumps have registers but no backtrace. | **Low.** A few hours; value rises with Phase 4 debugging. | First hard-to-debug panic, or **Phase 4** | `-C force-frame-pointers`, frame-pointer stack walker, register dump in the panic path. | OPEN |
-| D-09 | **No host-side unit tests**; only in-QEMU checks. | **Low-Medium.** Pure-logic bugs (bitmap, free list) take longer to find by booting. | **Phase 3** (design for it) | Keep allocator/bitmap logic hardware-free so it can be unit-tested on the host. | OPEN |
+| D-09 | **No host-side unit tests**; only in-QEMU checks. | **Low-Medium.** Pure-logic bugs (bitmap, free list) take longer to find by booting. | **Phase 3** (design for it) | Keep allocator/bitmap logic hardware-free so it can be unit-tested on the host. **Harness in place 2026-12-08** (`src/kcore` lib crate, `make unit-test`, 6 tests passing); allocator/bitmap tests land with Phase 3 step 1. | PARTIAL (harness done) |
 | D-10 | **Unmeasured targets** (boot < 50 ms, kernel RAM < 16 MB, ISO < 15 MB, build cache < 300 MB). | **Low** engineering cost; credibility risk if cited. | Before any public performance claim | Define measurement method and hardware, then measure. | OPEN |
 | D-11 | **No licence.** README says "to be decided". | **Low** technically; relicensing is painful once outside contributions exist. | Before accepting any external contribution / first release | Project owner chooses a licence. | OPEN |
 | D-12 | **PS/2 keyboard only** (Scancode Set 1). No USB HID. | **Low** for the headless-server target. | Only if the target machine lacks PS/2 emulation | Defer; USB stack is a separate large effort. | ACCEPTED RISK |
 | D-13 | **Stale documentation facts:** Entry 6 `timeout: 3` vs `limine.conf` `timeout: 0`; Section 1 size metrics (13 KB / <100 KB) vs ~78 KB kernel ELF today; "Jarvis" naming in PRD and this file. | **Low.** | Next docs pass | Correct in a dated note; do not rewrite history. | OPEN |
 
-**Paid so far (see Entry 9):** panic handler re-ran init code; PRD Phase 2 gate wording; no automated test; `make run` only used `-cpu max`; fatal-exception handlers and `#DF`/IST1 untested; misleading boot banner.
+**Paid so far (see Entries 9 and 11):** panic handler re-ran init code; PRD Phase 2 gate wording; no automated test; `make run` only used `-cpu max`; fatal-exception handlers and `#DF`/IST1 untested; misleading boot banner; 10 compiler warnings (incl. 6 `static_mut_refs` soundness lints).
 
 ---
 
@@ -341,4 +357,4 @@ ZenoOS/
 3. **Always verify code via QEMU before marking any step complete.**
 4. **Append a new timestamped log entry to Section 2 whenever you complete a task or phase.**
 5. **Check Section 3b (Technical Debt Register) before starting a phase.** Do not start a phase while an item due at that phase is `OPEN` without a recorded owner deferral. Mark an item `PAID` only with evidence, and update the register when you add debt.
-6. **Run `make test` (`scripts/qemu-test.sh`) before and after OS changes.** `XFAIL` is a documented known failure; `XPASS` or `FAIL` fails the suite.
+6. **Run `make unit-test` (host) and `make test` (`scripts/qemu-test.sh`, QEMU) before and after OS changes.** `XFAIL` is a documented known failure; `XPASS` or `FAIL` fails the suite.
