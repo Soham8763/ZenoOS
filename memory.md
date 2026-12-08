@@ -242,6 +242,25 @@
 
 ---
 
+### 📅 Entry 12: 2026-12-08 — Phase 3 Step 1: Physical Frame Allocator (branch `feat/memory-management`)
+* **Phase:** 3, step 1 of 4 (frame allocator). Steps 2-4 (kernel-owned paging + CR3 switch, xAPIC mapping, heap) are NOT started.
+* **Requirement/ADR:** PRD Phase 3; ADR-0005 Amendment 1 (A2.6, A3, A4).
+* **Found and fixed first:** `Spinlock` documented as interrupt-safe but never executed `cli` (see D-02). `lock()` now saves RFLAGS.IF and disables interrupts before spinning; the guard restores it (nested locks handled). Boot self-test `[TEST] spinlock-irq` is asserted by the suite.
+* **Built:**
+  * `src/kcore/frame.rs`: hardware-free `FrameBitmap` with **two bits per frame** (`used` + `pool`). Everything starts used and outside the pool; only `add_free_range` pools memory; `free` accepts only a pooled, currently-allocated frame (else `NotManaged` / `DoubleFree` / `OutOfRange`; `Unaligned` is checked by the wrapper). Lowest-free-first allocation with a search hint; range operations clamp and return exact change counts so overlapping memory-map entries cannot corrupt the free count.
+  * **Design correction from testing:** the first version used one bit per frame, so a buggy caller could `free` a reserved frame (kernel image, MMIO, the bitmap) and make it allocatable. A host unit test (`freeing_a_never_free_frame...`) failed on exactly that; the `pool` bit was added. This is a refinement of ADR-0005 A2.6's "bitmap"; no ADR change needed.
+  * `src/mm/frame.rs`: kernel wrapper. Sizes the bitmap by the highest usable address (capped at 1 TiB), places it in the first usable region >= 1 MiB that fits, accesses it through the Limine HHDM, reserves its own frames, and pools only `USABLE` entries (clamped to >= 1 MiB, shrunk to whole pages, checked arithmetic). Kernel image, framebuffer, ACPI and bootloader-reclaimable memory are never pooled. API: `init`, `alloc_frame` (not zeroed), `free_frame`, `stats`, `selftest`. Lock order documented in `src/mm/mod.rs`: heap -> frames -> page tables; not usable from ISRs.
+  * `main.rs`: init runs after the IDT and before the APIC, so the allocator is exercised even in the known-failing xAPIC boot.
+* **Evidence (2026-12-08):**
+  * `make unit-test`: 20 passed, 0 failed (14 new frame tests incl. exhaustion, double free, padding bits, overflow arguments, reserved-frame protection, and a 20,000-step random-operation test against a reference model).
+  * `./scripts/qemu-test.sh`: boot-max PASS, boot-qemu64 XFAIL (now additionally requires the frame allocator lines to have appeared before the xAPIC `#PF`), exc-de/gp/pf/df PASS, `SUITE: OK`.
+  * Serial: `Frame allocator: 130929 frames tracked (511 MiB), 130624 free (510 MiB), bitmap 31 KiB @ phys 0x100000`, followed by 18 `[TEST] frame-alloc:` checks ending `PASS` (alignment, > 1 MiB, inside USABLE memory, no bitmap overlap, uniqueness, free-count accounting, double/unaligned/out-of-range/bitmap/frame-0/kernel-image frees rejected, reuse, state restored).
+  * `cargo build --release`: 0 warnings.
+* **Not verified:** behaviour on a machine with a sparse or >4 GiB memory map (QEMU 512 MiB only); real hardware (D-01); allocation under interrupt load.
+* **Next:** step 2: kernel-owned page tables (needs the Limine executable-address request), W^X, `EFER.NXE`/`CR0.WP`, CR3 switch.
+
+---
+
 ## 3. Phase-Wise Progress Tracker
 
 - [x] **Phase 0: Pre-study & Architectural Pivot** *(Completed: 2026-11-04)*
@@ -267,7 +286,7 @@
   - [x] PS/2 Keyboard interrupt driver for interactive console typing.
 
 - [ ] **Phase 3: Physical & Virtual Memory Management** *(UP NEXT)*
-  - [ ] Physical Frame Allocator (Bitmap Allocator from Limine memory map).
+  - [x] Physical Frame Allocator (Bitmap Allocator from Limine memory map). *(2026-12-08, Entry 12)*
   - [ ] Virtual Memory Paging manager using Limine HHDM.
   - [ ] Kernel Heap Allocator (`linked_list_allocator`) enabling `alloc` (`Box`, `Vec`, `String`).
 
@@ -298,9 +317,9 @@
 | ID | Debt | Cost if deferred | Due (must be paid before) | Planned fix | Status |
 |---|---|---|---|---|---|
 | D-01 | **No physical-hardware testing.** All evidence is QEMU. APIC/PIT behaviour, framebuffer-only debug output (laptops rarely have COM1) and the RTL8111 NIC (Phase 5) are unvalidated. | **High.** A first boot after several phases can fail in many independent ways at once. | Smoke boot after **Phase 3**; NIC validation in **Phase 5** | Boot the ISO on one named laptop; record model, CPU, firmware mode (UEFI/BIOS) and result in `memory.md`. **Candidate:** owner's old HP Pavilion (4 GB RAM), exact model/CPU/firmware mode not yet recorded; available when the owner is next at home. The development Mac is arm64 and cannot be a target. | OPEN |
-| D-02 | **ISR logging.** `apic_timer_handler` prints to serial from interrupt context (1/s). Safety depends on the spinlock disabling interrupts; unverified. | **High** once a preemptive scheduler exists: deadlock or jitter if a task holds the serial lock when the timer fires. | **Phase 4** start | Lock-free ring-buffer log written by ISRs, drained from the idle loop. | OPEN |
+| D-02 | **ISR logging.** `apic_timer_handler` prints to serial from interrupt context (1/s). **2026-12-08 finding:** the `Spinlock` did NOT disable interrupts (PRD 3.4 and this log claimed it did); fixed in `9384670` with a boot self-test. Serial output takes no lock, so the timer ISR cannot deadlock today; the exception handlers print via `kprintln!` (console lock), so a fault while the console lock is held would still deadlock. | **High** once a preemptive scheduler exists: deadlock or jitter if a task holds the serial lock when the timer fires. | **Phase 4** start | Lock-free ring-buffer log written by ISRs, drained from the idle loop. | OPEN |
 | D-03 | **Single-core design.** BSP only; APIC timer calibrated once against the PIT; no per-CPU data. | **Medium-High.** Global "current task" style state is costly to untangle later. | Design rule in **Phase 4** (no SMP bring-up required) | Keep scheduler/current-task state behind an accessor that can become per-CPU. | OPEN |
-| D-04 | **No kernel-owned memory protection.** Runs on Limine's page tables and stack; no NX/W^X; xAPIC path crashes (`boot-qemu64` XFAIL). | Is Phase 3 itself. | **Phase 3** | ADR-0005 plan; `boot-qemu64` must flip XFAIL → PASS. | IN PROGRESS (planned) |
+| D-04 | **No kernel-owned memory protection.** Runs on Limine's page tables and stack; no NX/W^X; xAPIC path crashes (`boot-qemu64` XFAIL). | Is Phase 3 itself. | **Phase 3** | ADR-0005 plan; `boot-qemu64` must flip XFAIL → PASS. | IN PROGRESS (step 1 of 4 done 2026-12-08) |
 | D-05 | **Hand-written Limine bindings**, unaudited vs spec; handshake continues with a warning if base revision is unsupported. New requests are needed (kernel address, modules, RSDP, maybe SMP). | **Medium.** Subtle ABI mistakes are hard to diagnose (Phase 1's constant-folding bug was this class). | Each new request, when added | Check each struct against the Limine spec; use volatile reads; add a boot assertion per request. | OPEN (ongoing) |
 | D-06 | **ADRs 0001-0006 unreviewed.** Marked ACCEPTED but drafted during the documentation audit; owner confirmation outstanding. 0002 (capabilities) and 0003 (initramfs) are hard to reverse. | **Medium**, asymmetric: cheap to review now, costly to rework after Phase 6. | 0005 before **Phase 3**; 0002/0003/0006 before **Phase 4** | Project owner reviews each ADR; record the decision and date in the ADR and here. **ADR-0005 reviewed 2026-11-28: accepted with Amendment 1.** 0001-0004 and 0006 still pending. | PARTIAL (0005 done) |
 | D-07 | **Fatal faults always halt.** Correct for kernel faults; a Ring 3 fault must kill only the process (ADR-0006). | **Medium**, planned work. | **Phase 6** | Per-process fault handling in the exception path once Ring 3 exists. | OPEN (planned) |
