@@ -14,7 +14,7 @@
 * **Boot Architecture:** Modern **Limine Boot Protocol v6+** supporting both UEFI (64-bit) and legacy BIOS.
 * **Security & Concurrency:** Compile-time memory safety, strict lock hierarchies, interrupt-safe spinlocks (zero runtime deadlock detection overhead).
 * **AI Architecture:** Autonomous AI daemon ("Jarvis") operating in **Userspace (Ring 3)** over structured capability-gated IPC channels (never in kernel space).
-* **Storage Constraint:** Tailored Cargo profile (`debug = 1`, `incremental = false`) keeping total build cache strictly under **300 MB** (current build cache: **< 100 KB**, binary size: **13 KB**).
+* **Storage Constraint:** Tailored Cargo profile (`debug = 1`, `incremental = false`) keeping total build cache strictly under **300 MB** (**measured 2026-12-08:** `target/` 6.6 MB including host unit-test builds; release kernel ELF 112 KB unstripped; `zenoos.iso` 4.2 MB; ~3,800 lines of Rust of which ~1,200 are host-testable `kcore`). *The Phase 1 figures originally recorded here (13 KB / < 100 KB) are superseded.*
 
 ---
 
@@ -186,7 +186,7 @@
 
 ---
 
-### 📅 Entry 9: 2026-11-28 — Pre-Phase-3 Hardening (branch `phase-3`)
+### 📅 Entry 9: 2026-11-28 — Pre-Phase-3 Hardening (branch `phase-3`, later renamed `fix/boot-hardening-and-qemu-tests`; merged as PR #3)
 * **Phase:** Between Phase 2 and Phase 3. No Phase 3 functionality added.
 * **Findings from the pre-Phase-3 audit:**
   1. `src/main.rs` `#[panic_handler]` contained a pasted copy of the Phase 2 init sequence (GDT, IDT, APIC, `sti`, `int3`). A panic would have re-initialised the interrupt hardware instead of halting.
@@ -282,6 +282,27 @@
 
 ---
 
+### 📅 Entry 14: 2026-12-08 — Audit of Phases 1-3 so far; documentation brought up to date
+* **Phase:** Documentation and verification only. No source files changed in this entry.
+* **Method:** compared the claims in `PRD.md` and this log against the source; inspected ELF sections, git state and file sizes; booted QEMU headless and captured the framebuffer with the monitor's `screendump` (the first visual check of the display in any phase) and injected keystrokes with `sendkey`.
+* **Verified for the first time (QEMU `-cpu max`, 2026-12-08):**
+  * The framebuffer console renders correctly **after** the CR3 switch: banner, `[+] Frames:`, `[+] Paging: kernel-owned page tables active (W^X)` and the `#BP` lines are visible at 1280x800.
+  * PS/2 keyboard: injected keys `z e n o` arrive through the ISR (`[KBD] key: ...`) with no exceptions, running on the new page tables.
+* **Findings, now tracked as D-14 to D-20 in Section 3b:**
+  1. Keyboard IRQ goes through the legacy PIC; no I/O APIC code exists, contrary to PRD 3.3 (risk on real hardware).
+  2. `EFER.NXE` is enabled without a CPUID check (risk on old CPUs).
+  3. Boot banner reports "12803 MB total physical RAM" on a 512 MiB VM because it sums reserved/MMIO ranges; non-ASCII characters render as blanks; the framebuffer scroll path is unexercised.
+  4. Frame allocator cannot allocate contiguous/DMA-constrained memory (needed in Phase 5).
+  5. The kernel still uses Limine's boot stack (no guard page).
+  6. Framebuffer is write-back mapped; no CPUID probing for PAT/SMEP/SMAP/PCID.
+  7. No git tags for verified phases.
+* **Earlier claims to read with qualification (history not rewritten):** Entry 6's "510 MB usable RAM (out of 12803 MB total physical RAM)" overstates total RAM (finding 3); Entry 7's "legacy 8259 PIC masked" holds except IRQ1; Phase 2 "verified" holds for x2APIC under `-cpu max` only until Phase 3 step 3; the Phase 1 size metrics are superseded by Section 1.
+* **Documentation updated:** Section 1 metrics, Section 3 tracker (Phase 2 PIC/keyboard notes, Phase 3 in progress), Section 3b (D-14 to D-20), new Section 3c (project-level open items), Section 4 (directory tree), Entry 9 title note.
+* **Current evidence baseline:** `make unit-test` 35 passed; `./scripts/qemu-test.sh` 9 cases (boot-max PASS, boot-qemu64 XFAIL, exc-de/gp/pf/df PASS, exc-wx-text/wx-rodata/nx-exec PASS); `cargo build --release` 0 warnings.
+* **Next:** Phase 3 step 3: map the APIC page uncached and fix the xAPIC path (`boot-qemu64` must flip XFAIL -> PASS).
+
+---
+
 ## 3. Phase-Wise Progress Tracker
 
 - [x] **Phase 0: Pre-study & Architectural Pivot** *(Completed: 2026-11-04)*
@@ -302,11 +323,11 @@
   - [x] Global Descriptor Table (GDT) & Task State Segment (TSS) for double fault stack isolation.
   - [x] Interrupt Descriptor Table (IDT) for all 32 x86 CPU exceptions.
   - [x] Exception handlers with formatted crash dumps (Divide by Zero, Page Fault, GPF).
-  - [x] Disable legacy 8259 PIC; map and initialize Local APIC (x2APIC mode).
+  - [x] Remap and mask the legacy 8259 PIC **except IRQ1 (keyboard), which still goes through the PIC** (see D-14); initialize Local APIC (x2APIC mode only works; xAPIC path fixed in Phase 3 step 3).
   - [x] APIC Timer calibration for periodic system ticks (~100 Hz).
-  - [x] PS/2 Keyboard interrupt driver for interactive console typing.
+  - [x] PS/2 Keyboard interrupt driver for interactive console typing. *(Verified 2026-12-08 under QEMU `-cpu max` by injecting keys through the monitor: `[KBD] key: z e n o`, no exceptions. Not verified on real hardware.)*
 
-- [ ] **Phase 3: Physical & Virtual Memory Management** *(UP NEXT)*
+- [ ] **Phase 3: Physical & Virtual Memory Management** *(IN PROGRESS: steps 1-2 of 4 done, branch `feat/memory-management`; step 3 xAPIC mapping and step 4 heap remain)*
   - [x] Physical Frame Allocator (Bitmap Allocator from Limine memory map). *(2026-12-08, Entry 12)*
   - [x] Virtual Memory Paging manager using Limine HHDM. *(kernel-owned page tables + W^X, 2026-12-08, Entry 13)*
   - [ ] Kernel Heap Allocator (`linked_list_allocator`) enabling `alloc` (`Box`, `Vec`, `String`).
@@ -350,43 +371,80 @@
 | D-11 | **No licence.** README says "to be decided". | **Low** technically; relicensing is painful once outside contributions exist. | Before accepting any external contribution / first release | Project owner chooses a licence. | OPEN |
 | D-12 | **PS/2 keyboard only** (Scancode Set 1). No USB HID. | **Low** for the headless-server target. | Only if the target machine lacks PS/2 emulation | Defer; USB stack is a separate large effort. | ACCEPTED RISK |
 | D-13 | **Stale documentation facts:** Entry 6 `timeout: 3` vs `limine.conf` `timeout: 0`; Section 1 size metrics (13 KB / <100 KB) vs ~78 KB kernel ELF today; "Jarvis" naming in PRD and this file. | **Low.** | Next docs pass | Correct in a dated note; do not rewrite history. | OPEN |
+| D-14 | **Keyboard uses the legacy 8259 PIC** (IRQ1 left unmasked, EOI sent to the PIC); there is no I/O APIC code. PRD 3.3 says hardware IRQs are routed through the I/O APIC and Local APIC. With the Local APIC enabled, real chipsets may not deliver 8259 interrupts (needs LINT0 in ExtINT mode or I/O APIC redirection); QEMU's virtual wire hides this. | **Medium-High on real hardware:** possibly no keyboard on the first hardware test; Phase 5 NIC interrupts need real routing anyway. | Acknowledge at the **D-01 hardware test**; I/O APIC by **Phase 5** | Parse ACPI MADT, program the I/O APIC redirection entry for IRQ1, drop the PIC dependency; at minimum unmask LINT0 as ExtINT before the first hardware test. | OPEN |
+| D-15 | **No CPUID check before enabling `EFER.NXE`** (`mm::paging::activate`). A CPU without NX would take `#GP` on the `wrmsr` and die before any output; the HP Pavilion's CPU is not yet known. | **Medium** (silent boot death on old CPUs); trivial to fix. | **Before the D-01 hardware test** | Check CPUID `0x80000001` EDX bit 20; if absent, refuse with a clear serial and screen message. | OPEN |
+| D-16 | **Boot banner and console inaccuracies** found by screendump on 2026-12-08: "total physical RAM" sums every memory-map entry including reserved/MMIO ranges (12803 MB on a 512 MiB VM; Entry 6 recorded it as-is); non-ASCII characters (em dash, arrows) render as blanks because the 8x8 font is ASCII-only and UTF-8 bytes are written one at a time; the framebuffer scroll path has never been exercised (the screen holds ~75 lines, boot prints ~17). | **Low**, but misleading output hurts hardware debugging. | Before **D-01** | Report RAM as the sum of RAM-backed types only (or relabel it); keep kernel messages ASCII or decode UTF-8; add a test that prints > 80 lines. | OPEN |
+| D-17 | **No contiguous or DMA-constrained frame allocation.** PRD 3.2 requires contiguous physical memory for NIC DMA; `FrameBitmap` hands out single frames only. | **Medium** | **Phase 5** | Add `alloc_contiguous(count, align, max_addr)` to `kcore::frame` with host tests. | OPEN |
+| D-18 | **Kernel still runs on Limine's boot stack** (in bootloader-reclaimable memory, ~1 MiB of it in QEMU, kept mapped and reserved); no guard page. | **Medium** (stack overflow corrupts memory silently). | **Phase 4** (per-task stacks) | Allocate a kernel stack with an unmapped guard page and switch to it; reclaim bootloader memory once Limine data is no longer needed. | OPEN |
+| D-19 | **Framebuffer mapped write-back, not write-combining** (no PAT setup); no CPUID probing for PAT/PGE/SMEP/SMAP/PCID. | **Low** (speed, hardening). | Later; SMEP/SMAP by **Phase 6** | Program PAT and map the framebuffer WC; probe and enable SMEP/SMAP when Ring 3 exists. | OPEN |
+| D-20 | **No git tags for verified phases;** only `phase-0/1/2` branches exist. | **Low** | Next verified phase | Tag verified commits (`phase-1-verified`, `phase-2-verified`, then Phase 3). | OPEN |
 
 **Paid so far (see Entries 9 and 11):** panic handler re-ran init code; PRD Phase 2 gate wording; no automated test; `make run` only used `-cpu max`; fatal-exception handlers and `#DF`/IST1 untested; misleading boot banner; 10 compiler warnings (incl. 6 `static_mut_refs` soundness lints).
 
 ---
 
+## 3c. Project-Level Open Items (not kernel code)
+
+*As of 2026-12-08. These are repository/process items that are easy to forget; none block Phase 3.*
+
+| Item | State |
+|---|---|
+| Licence (D-11) | Undecided; README says "to be decided". Needed before outside contributions or a release. |
+| Build/install instructions and CI | README says "coming soon". A CI job should run `make unit-test` and `make test` (needs Limine assets and QEMU on the runner). |
+| README status section | Stale: says ~1,700 lines and Phase 3 next. Refresh when Phase 3 completes. |
+| GitHub About text and topics | A 347-character description and topic list were proposed on 2026-11-28; application to the repository is not confirmed. |
+| ADR review (D-06) | 0005 reviewed and amended (Amendments 1 and 2). 0001-0004 and 0006 still need owner review (before Phase 4). |
+| First hardware target (D-01) | Owner's old HP Pavilion (4 GB RAM): exact model, CPU generation and firmware mode (UEFI/BIOS) still to be recorded. See D-14 and D-15 before testing. |
+| Phase 3 PR | Branch `feat/memory-management` is pushed (steps 1-2); no pull request raised yet. |
+| Empty documentation directories | `docs/zeno/decisions/` and `docs/zeno/diagrams/` exist locally but are empty and untracked (git ignores empty directories); nothing references them. |
+
+---
+
 ## 4. Current Directory Structure
+*Updated 2026-12-08. Keep this in sync when files are added.*
 ```text
 ZenoOS/
 ├── .cargo/
-│   └── config.toml          # Target: x86_64-unknown-none + kernel code model
+│   └── config.toml          # Target: x86_64-unknown-none + kernel code model + linker args
+├── architecture/
+│   └── decisions/           # ADRs 0001-0006 (0005 has Amendments 1 and 2) + README
+├── docs/
+│   └── zeno/                # Zeno documentation pack: 00-10 manuals, README, GLOSSARY,
+│                            #   REQUIREMENT_TRACEABILITY, ADR_TEMPLATE
 ├── legacy/                  # Archived 16-bit FAT12 assembly bootloader
-│   ├── bootloader/boot.asm
-│   ├── kernel/main.asm
-│   ├── bochs_config
-│   ├── debug.sh
-│   ├── run.sh
-│   └── test.img
+├── scripts/
+│   └── qemu-test.sh         # Headless QEMU regression suite (PASS/XFAIL/XPASS/FAIL), `make test`
 ├── src/
 │   ├── arch/
-│   │   ├── mod.rs           # Arch module re-export
+│   │   ├── mod.rs
 │   │   └── x86_64/
-│   │       ├── mod.rs       # x86_64 subsystem re-export
-│   │       ├── apic.rs      # Local APIC/x2APIC, PIC remapping, PIT timer calibration
-│   │       ├── gdt.rs       # 64-bit GDT, TSS, dedicated IST1 double fault stack
-│   │       └── idt.rs       # 256-entry IDT, 32 CPU exception stubs, keyboard IRQ
+│   │       ├── mod.rs
+│   │       ├── apic.rs      # Local APIC/x2APIC, PIC remap, PIT calibration, rdmsr/wrmsr helpers
+│   │       ├── gdt.rs       # 64-bit GDT, TSS, IST1 double-fault stack
+│   │       └── idt.rs       # 256-entry IDT, exception stubs + crash dump (with CR2), keyboard IRQ
+│   ├── kcore/               # Hardware-free, host-testable library crate `kcore` (`make unit-test`)
+│   │   ├── lib.rs
+│   │   ├── addr.rs          # Overflow-checked page-address arithmetic
+│   │   ├── frame.rs         # Two-bit (used + pool) bitmap frame allocator core
+│   │   └── paging.rs        # 4-level page-table logic, W^X enforced at map time
+│   ├── mm/                  # Kernel memory management (Phase 3)
+│   │   ├── mod.rs           # Lock order: heap -> page tables -> frames
+│   │   ├── frame.rs         # Frame allocator wrapper: memmap parsing, lock, boot self-test
+│   │   └── paging.rs        # Kernel page tables: build, pre-flight, CR3 switch, live self-test
 │   ├── font.rs              # Embedded 8x8 ASCII glyph bitmap font
-│   ├── limine.rs            # Pure Rust Limine protocol definitions
-│   ├── main.rs              # 64-bit kernel entry point (_start) & panic handler
+│   ├── limine.rs            # Pure Rust Limine protocol definitions (incl. executable address)
+│   ├── main.rs              # Kernel entry (_start), boot order, panic handler, selftest-* features
 │   ├── serial.rs            # 16550 UART serial driver (COM1: 0x3F8)
-│   ├── sync.rs              # Atomic interrupt-safe Spinlock<T>
-│   └── writer.rs            # Graphical framebuffer console writer (1280x800)
-├── Cargo.toml               # Rust dependencies and low-storage profile (< 100 KB target)
-├── Makefile                 # Automated build & ISO generator
-├── PRD.md                   # Complete Product Requirements Document
-├── limine.conf              # Bootloader configuration (timeout & kernel path)
-├── linker.ld                # Higher-half 64-bit ELF linker script
-└── memory.md                # Living documentary & context anchor (this file)
+│   ├── sync.rs              # Spinlock<T> that disables interrupts while held (+ self-test)
+│   └── writer.rs            # Framebuffer console writer
+├── AGENTS.md                # Instructions and invariants for AI coding agents
+├── Cargo.toml               # [lib] kcore, selftest-* features, low-storage profile; no dependencies
+├── Makefile                 # build / iso / run / test / unit-test; FEATURES=... passthrough
+├── PRD.md                   # Product requirements and OS phase plan
+├── README.md                # Public project overview
+├── limine.conf              # Bootloader configuration
+├── linker.ld                # Higher-half linker script with section symbols; .got inside .data
+└── memory.md                # Living documentary and context anchor (this file)
 ```
 
 ---
@@ -397,4 +455,5 @@ ZenoOS/
 3. **Always verify code via QEMU before marking any step complete.**
 4. **Append a new timestamped log entry to Section 2 whenever you complete a task or phase.**
 5. **Check Section 3b (Technical Debt Register) before starting a phase.** Do not start a phase while an item due at that phase is `OPEN` without a recorded owner deferral. Mark an item `PAID` only with evidence, and update the register when you add debt.
-6. **Run `make unit-test` (host) and `make test` (`scripts/qemu-test.sh`, QEMU) before and after OS changes.** `XFAIL` is a documented known failure; `XPASS` or `FAIL` fails the suite.
+6. **Run `make unit-test` (host) and `make test` (`scripts/qemu-test.sh`, QEMU) before and after OS changes.**
+7. **Keep Section 4 (directory tree) and Section 3c (project-level open items) current.** Headless serial tests do not prove the display works: capture the framebuffer (QEMU monitor `screendump`) when console output changes. `XFAIL` is a documented known failure; `XPASS` or `FAIL` fails the suite.
