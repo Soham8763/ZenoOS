@@ -17,7 +17,7 @@
 //! Lock order (outermost first): heap -> page tables -> frame allocator. Never from an ISR.
 
 use core::arch::asm;
-use core::sync::atomic::AtomicU64;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::x86_64::apic::{rdmsr, wrmsr};
 use crate::limine::{
@@ -29,7 +29,8 @@ use crate::mm::frame::{self, MAX_PHYS_ADDR};
 use crate::sync::Spinlock;
 use kcore::addr::{align_down, align_up, PAGE_SIZE};
 use kcore::paging::{
-    MapError, PageSize, PageTables, PhysMem, KERNEL_RO, KERNEL_RW, KERNEL_RX, NX, WRITABLE,
+    MapError, PageSize, PageTables, PhysMem, KERNEL_MMIO, KERNEL_RO, KERNEL_RW, KERNEL_RX,
+    NX, PCD, PWT, WRITABLE,
 };
 
 const IA32_EFER: u32 = 0xC000_0080;
@@ -299,6 +300,59 @@ pub fn with_kernel_space<R>(f: impl FnOnce(&mut PageTables<KernelMem>) -> R) -> 
     guard.as_mut().map(f)
 }
 
+/// Virtual window for device (MMIO) mappings: 1 TiB starting here, handed out by a bump pointer.
+/// Mappings are permanent (no unmap/reuse yet); that is enough for the APIC and early drivers.
+const MMIO_BASE: u64 = 0xffff_e000_0000_0000;
+const MMIO_SIZE: u64 = 1 << 40;
+static MMIO_NEXT: AtomicU64 = AtomicU64::new(MMIO_BASE);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum MmioError {
+    /// `install` has not run yet (the kernel address space does not exist).
+    NoAddressSpace,
+    /// The range includes allocatable RAM; an uncached alias of it would be a bug.
+    IsRam,
+    /// Zero-length, overflowing, or beyond the 52-bit physical address limit.
+    BadRange,
+    /// The MMIO window is full.
+    Exhausted,
+    Map(MapError),
+}
+
+/// Map `[phys, phys + len)` of device memory uncached (PCD+PWT), read-write, non-executable
+/// into the kernel MMIO window. Returns the virtual address corresponding to `phys` (the
+/// in-page offset is preserved). Refuses any range that overlaps allocatable RAM.
+pub fn map_mmio(phys: u64, len: u64) -> Result<u64, MmioError> {
+    if len == 0 {
+        return Err(MmioError::BadRange);
+    }
+    let start = align_down(phys, PAGE_SIZE);
+    let end = phys
+        .checked_add(len)
+        .and_then(|e| align_up(e, PAGE_SIZE))
+        .ok_or(MmioError::BadRange)?;
+    // Physical addresses are at most 52 bits wide.
+    if (end - 1) >> 52 != 0 {
+        return Err(MmioError::BadRange);
+    }
+    let mut p = start;
+    while p < end {
+        if frame::is_pooled(p) {
+            return Err(MmioError::IsRam);
+        }
+        p += PAGE_SIZE;
+    }
+    let size = end - start;
+    let virt = MMIO_NEXT.fetch_add(size, Ordering::Relaxed);
+    if virt.checked_add(size).map_or(true, |e| e > MMIO_BASE + MMIO_SIZE) {
+        return Err(MmioError::Exhausted);
+    }
+    with_kernel_space(|pt| pt.map_range(virt, start, size, KERNEL_MMIO))
+        .ok_or(MmioError::NoAddressSpace)?
+        .map_err(MmioError::Map)?;
+    Ok(virt + (phys - start))
+}
+
 fn check(name: &str, cond: bool, all_ok: &mut bool) {
     crate::serial_println!("[TEST] paging: {} ... {}", name, if cond { "ok" } else { "FAIL" });
     *all_ok &= cond;
@@ -369,6 +423,28 @@ pub fn selftest(hhdm: u64, root_phys: u64) -> bool {
         check("unmap returns the frame", matches!(un, Some((Ok((p, PageSize::Size4K)), None)) if p == f), &mut ok);
         check("frame freed", frame::free_frame(f).is_ok(), &mut ok);
     }
+
+    // Device mappings: uncached, refuse RAM, reject bad ranges. 0xFEE00000 is the architectural
+    // default APIC page: not RAM on any x86_64 machine, so it is a safe non-RAM probe.
+    let apic_alias = map_mmio(0xFEE0_0123, 8);
+    check("map_mmio keeps the in-page offset", matches!(apic_alias, Ok(v) if v & 0xFFF == 0x123 && v >= MMIO_BASE), &mut ok);
+    if let Ok(v) = apic_alias {
+        let t = with_kernel_space(|pt| pt.translate(v)).flatten();
+        let want = WRITABLE | NX | PCD | PWT;
+        check(
+            "map_mmio is uncached, writable, non-executable",
+            matches!(t, Some(t) if t.phys == 0xFEE0_0123 && t.flags & want == want),
+            &mut ok,
+        );
+    }
+    if let Some(f) = frame::alloc_frame() {
+        check("map_mmio refuses allocatable RAM", map_mmio(f, 4096) == Err(MmioError::IsRam), &mut ok);
+        let _ = frame::free_frame(f);
+    }
+    check("map_mmio rejects zero length", map_mmio(0xFEE0_0000, 0) == Err(MmioError::BadRange), &mut ok);
+    check("map_mmio rejects overflowing range", map_mmio(u64::MAX - 10, 100) == Err(MmioError::BadRange), &mut ok);
+    check("map_mmio rejects beyond 52-bit physical", map_mmio(1 << 52, 4096) == Err(MmioError::BadRange), &mut ok);
+
     crate::serial_println!("[TEST] paging ... {}", if ok { "PASS" } else { "FAIL" });
     ok
 }

@@ -136,6 +136,14 @@ pub fn free_frame(phys: u64) -> Result<(), FreeError> {
     }
 }
 
+/// True if the frame containing `phys` belongs to the allocatable pool (free or allocated).
+/// Used to refuse device mappings that would alias allocatable RAM.
+pub fn is_pooled(phys: u64) -> bool {
+    let Ok(frame) = usize::try_from(phys / PAGE_SIZE) else { return false };
+    let guard = FRAMES.lock();
+    guard.as_ref().map_or(false, |bm| bm.is_managed(frame))
+}
+
 /// `(total_frames, free_frames)`, or `None` before `init`.
 pub fn stats() -> Option<(usize, usize)> {
     let guard = FRAMES.lock();

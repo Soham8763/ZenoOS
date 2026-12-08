@@ -21,18 +21,38 @@ TIMEOUT_S=${TIMEOUT_S:-25}
 RESULTS=()
 FAILED=0
 
+# Optional key injection for a case (set before case_run, cleared by case_run):
+#   KEYS="z e n o"        QEMU monitor key names, sent one by one after the boot pattern appears
+#   KEYS_UNTIL="[KBD] key: o"   serial line that proves the last key arrived
+KEYS=""
+KEYS_UNTIL=""
+
 # run_qemu <cpu> <log> <wait-pattern>: boot headless, stop when pattern appears or on timeout.
+# The monitor socket lives in a short temp dir (macOS limits socket paths to 104 bytes).
 run_qemu() {
   local cpu=$1 log=$2 until=$3
+  local mon_dir; mon_dir=$(mktemp -d /tmp/zq.XXXXXX)
   : > "$log"
   qemu-system-x86_64 -cpu "$cpu" -cdrom zenoos.iso -serial "file:$log" \
-    -display none -no-reboot -m 512M >/dev/null 2>&1 &
+    -display none -monitor "unix:$mon_dir/m.sock,server,nowait" -no-reboot -m 512M >/dev/null 2>&1 &
   local pid=$! waited=0
   while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt $((TIMEOUT_S * 2)) ]; do
     grep -qF -- "$until" "$log" 2>/dev/null && break
     sleep 0.5; waited=$((waited + 1))
   done
+  if [ -n "$KEYS" ] && kill -0 "$pid" 2>/dev/null; then
+    for k in $KEYS; do
+      printf 'sendkey %s\n' "$k" | nc -U -w1 "$mon_dir/m.sock" >/dev/null 2>&1
+      sleep 0.4
+    done
+    waited=0
+    while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 10 ]; do
+      grep -qF -- "$KEYS_UNTIL" "$log" 2>/dev/null && break
+      sleep 0.5; waited=$((waited + 1))
+    done
+  fi
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  rm -rf "$mon_dir"
 }
 
 # has <log> <fixed-string>
@@ -57,13 +77,15 @@ case_run() {
     if [ "$a" = "--" ]; then mode=forb; continue; fi
     if [ $mode = req ]; then req+=("$a"); else forb+=("$a"); fi
   done
-  if [ -n "${ONLY:-}" ] && ! echo " $ONLY " | grep -q " $name "; then return; fi
+  if [ -n "${ONLY:-}" ] && ! echo " $ONLY " | grep -q " $name "; then KEYS=""; KEYS_UNTIL=""; return; fi
 
   local log="$LOG_DIR/$name.log"
   if ! make iso FEATURES="$features" >"$LOG_DIR/$name.build.log" 2>&1; then
+    KEYS=""; KEYS_UNTIL=""
     record FAIL "$name" "build failed (see $LOG_DIR/$name.build.log)"; return
   fi
   run_qemu "$cpu" "$log" "$until"
+  KEYS=""; KEYS_UNTIL=""
 
   local missing ok=1 bad=""
   missing=$(check_all "$log" "${req[@]}") || ok=0
@@ -83,23 +105,36 @@ case_run() {
 }
 
 # Lines printed before the APIC is touched: must appear even in the known-failing xAPIC case.
-PRE_APIC=("[ZenoOS] GDT loaded" "[ZenoOS] IDT loaded" "[ZenoOS] Frame allocator:"
+PRE_APIC=("[ZenoOS] CPU:" "[ZenoOS] GDT loaded" "[ZenoOS] IDT loaded" "[ZenoOS] Frame allocator:"
           "[TEST] frame-alloc ... PASS" "CR3 switched to kernel-owned page tables"
           "[TEST] paging ... PASS")
 
-BOOT_COMMON=("${PRE_APIC[@]}" "Local APIC enabled"
+BOOT_COMMON=("${PRE_APIC[@]}" "Local APIC enabled" "LINT0 set to ExtINT"
              "APIC timer calibrated" "[TEST] spinlock-irq ... PASS" "#BP self-test passed" "[TICK] 3000 ms"
              "Boot complete")
 FORBID=("KERNEL EXCEPTION" "KERNEL PANIC")
 
-# Phase 2 baseline: x2APIC path (QEMU -cpu max).
+# x2APIC path (QEMU -cpu max): no APIC MMIO, so the apic-mmio check is skipped.
 case_run boot-max max "" pass "[TICK] 3000 ms" \
-  "${BOOT_COMMON[@]}" "x2APIC enabled" -- "${FORBID[@]}"
+  "${BOOT_COMMON[@]}" "x2APIC enabled" "[TEST] apic-mmio ... SKIP" -- "${FORBID[@]}"
 
-# xAPIC MMIO path (no x2APIC). KNOWN FAILURE until Phase 3 step 3 maps the APIC page.
-# The case only counts as XFAIL if it fails with the documented #PF, not with anything else.
-case_run boot-qemu64 qemu64 "" xfail "KERNEL EXCEPTION" \
-  "${BOOT_COMMON[@]}" "xAPIC MMIO" -- "${FORBID[@]}"
+# xAPIC MMIO path (no x2APIC): the register page is mapped uncached by mm::paging::map_mmio.
+# This was the documented known failure (ADR-0005) until Phase 3 step 3 fixed it.
+case_run boot-qemu64 qemu64 "" pass "[TICK] 3000 ms" \
+  "${BOOT_COMMON[@]}" "xAPIC MMIO" "(uncached, kernel-mapped)" "[TEST] apic-mmio ... PASS" -- "${FORBID[@]}"
+
+# Keyboard IRQ1 still travels through the legacy 8259 (debt D-14). Inject keys through the QEMU
+# monitor under both APIC modes and require every key to reach the ISR.
+KEYS="z e n o"; KEYS_UNTIL="[KBD] key: o"
+case_run kbd-max max "" pass "[TICK] 1000 ms" \
+  "[KBD] key: z" "[KBD] key: e" "[KBD] key: n" "[KBD] key: o" -- "${FORBID[@]}"
+KEYS="z e n o"; KEYS_UNTIL="[KBD] key: o"
+case_run kbd-qemu64 qemu64 "" pass "[TICK] 1000 ms" \
+  "[KBD] key: z" "[KBD] key: e" "[KBD] key: n" "[KBD] key: o" -- "${FORBID[@]}"
+
+# A CPU without NX must be refused with a clear message instead of dying on a bad wrmsr (D-15).
+case_run no-nx "qemu64,-nx" "" pass "KERNEL PANIC" \
+  "nx=false" "lacks the NX (no-execute) bit" -- "KERNEL EXCEPTION"
 
 # Deliberate fatal exceptions: each must produce a formatted crash dump.
 case_run exc-de max selftest-de pass "KERNEL EXCEPTION" \

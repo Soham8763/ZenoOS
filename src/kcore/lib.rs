@@ -10,5 +10,6 @@
 extern crate std;
 
 pub mod addr;
+pub mod cpuid;
 pub mod frame;
 pub mod paging;

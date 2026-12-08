@@ -173,6 +173,18 @@ pub extern "C" fn _start() -> ! {
     // 2. Load the Interrupt Descriptor Table (IDT).
     arch::x86_64::idt::init_idt();
 
+    // 2b. Identify the CPU. Printed so a hardware test log records exactly what booted.
+    let cpu = arch::x86_64::cpu::identify();
+    serial_println!(
+        "[ZenoOS] CPU: {} | {} | apic={} x2apic={} nx={}",
+        cpu.vendor(),
+        cpu.brand(),
+        cpu.features.apic,
+        cpu.features.x2apic,
+        cpu.features.nx
+    );
+    kprintln!("[+] CPU:      {} ({})", cpu.brand(), cpu.vendor());
+
     // 3. Phase 3 step 1: physical frame allocator (bitmap built from the Limine memory map).
     let hhdm_offset = HHDM_OFFSET.load(Ordering::Relaxed);
     if hhdm_offset == 0 {
@@ -200,6 +212,11 @@ pub extern "C" fn _start() -> ! {
     mm::frame::selftest(memmap.entries(), &frame_stats);
 
     // 4. Phase 3 step 2: replace Limine's page tables with kernel-owned, W^X tables.
+    //    The tables use the NX bit, which is reserved-and-faulting without EFER.NXE, and
+    //    EFER.NXE cannot be set on a CPU without NX: refuse early with a clear message.
+    if !cpu.features.nx {
+        panic!("this CPU lacks the NX (no-execute) bit; ZenoOS requires it for W^X page tables");
+    }
     let exe = EXECUTABLE_ADDRESS_REQUEST
         .response()
         .expect("executable address missing: cannot build kernel page tables");
@@ -237,10 +254,11 @@ pub extern "C" fn _start() -> ! {
     mm::paging::selftest(hhdm_offset, root);
 
     // 5. Initialize the Local APIC (masks PIC, enables APIC, programs timer).
-    if hhdm_offset != 0 {
-        arch::x86_64::apic::init_apic(hhdm_offset);
-    } else {
-        serial_println!("[ZenoOS WARN] HHDM offset is 0 — skipping APIC init.");
+    arch::x86_64::apic::init_apic();
+    match arch::x86_64::apic::mmio_selftest() {
+        Some(true) => serial_println!("[TEST] apic-mmio ... PASS"),
+        Some(false) => serial_println!("[TEST] apic-mmio ... FAIL"),
+        None => serial_println!("[TEST] apic-mmio ... SKIP (x2APIC mode: no MMIO)"),
     }
 
     // 6. Enable hardware interrupts.  From this point on the CPU will service
