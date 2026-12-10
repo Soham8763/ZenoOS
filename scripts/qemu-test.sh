@@ -107,7 +107,7 @@ case_run() {
 # Lines printed before the APIC is touched: must appear even in the known-failing xAPIC case.
 PRE_APIC=("[ZenoOS] CPU:" "[ZenoOS] GDT loaded" "[ZenoOS] IDT loaded" "[ZenoOS] Frame allocator:"
           "[TEST] frame-alloc ... PASS" "CR3 switched to kernel-owned page tables"
-          "[TEST] paging ... PASS")
+          "[TEST] paging ... PASS" "[ZenoOS] Kernel heap:" "[TEST] heap ... PASS")
 
 BOOT_COMMON=("${PRE_APIC[@]}" "Local APIC enabled" "LINT0 set to ExtINT"
              "APIC timer calibrated" "[TEST] spinlock-irq ... PASS" "#BP self-test passed" "[TICK] 3000 ms"
@@ -143,6 +143,14 @@ case_run exc-gp max selftest-gp pass "KERNEL EXCEPTION" \
   "[SELFTEST] triggering #GP" "Vec  : 0x0d  #GP"
 case_run exc-pf max selftest-pf pass "KERNEL EXCEPTION" \
   "[SELFTEST] triggering #PF" "Vec  : 0x0e  #PF"
+# Heap guard page: one byte past the heap -> not-present write (0x2) at exactly the heap end.
+case_run exc-heap-guard max selftest-heap-guard pass "KERNEL EXCEPTION" \
+  "[SELFTEST] writing one byte past the kernel heap" "Vec  : 0x0e  #PF" "ErrC : 0x0000000000000002" "CR2  : 0xffffc00000400000"
+
+# Out of memory: controlled panic with the allocator's message, not an exception.
+case_run exc-oom max selftest-oom pass "KERNEL PANIC" \
+  "[SELFTEST] requesting more memory than the heap has" "memory allocation of 8388608 bytes failed" -- "KERNEL EXCEPTION"
+
 case_run exc-df max selftest-df pass "KERNEL EXCEPTION" \
   "[SELFTEST] triggering #DF" "Vec  : 0x08  #DF"
 

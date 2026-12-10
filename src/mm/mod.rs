@@ -6,4 +6,5 @@
 //! be the innermost. (ADR-0005 Amendment 2 corrects the order stated in Amendment 1, A3.)
 
 pub mod frame;
+pub mod heap;
 pub mod paging;
