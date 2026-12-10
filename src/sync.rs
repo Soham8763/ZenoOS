@@ -29,6 +29,21 @@ impl<T> Spinlock<T> {
         }
     }
 
+    /// Like `lock`, but returns `None` instead of spinning if the lock is held. Used by the
+    /// panic and exception paths, which must never deadlock on a lock the interrupted code owns.
+    pub fn try_lock(&self) -> Option<SpinlockGuard<'_, T>> {
+        let irq_was_enabled = save_and_disable_interrupts();
+        if self.lock.swap(true, Ordering::Acquire) {
+            if irq_was_enabled {
+                // SAFETY: restores the interrupt state that existed on entry.
+                unsafe { asm!("sti", options(nomem, nostack)) };
+            }
+            None
+        } else {
+            Some(SpinlockGuard { lock: self, irq_was_enabled })
+        }
+    }
+
     pub fn lock(&self) -> SpinlockGuard<'_, T> {
         // Disable interrupts first so an ISR cannot run while we hold (or wait for) the lock.
         let irq_was_enabled = save_and_disable_interrupts();

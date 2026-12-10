@@ -29,7 +29,7 @@ This index maps requirement families to their primary design documents and expec
 | [ADR-0002](../../architecture/decisions/0002-kernel-managed-capabilities-and-packet-inject.md) | Kernel-Managed Capabilities & Deprecation of `sys_packet_inject` | ZR-006, ZR-SEC-001, ZR-SEC-004 |
 | [ADR-0003](../../architecture/decisions/0003-bootstrap-userspace-via-limine-modules.md) | Bootstrap Userspace Delivery via Initramfs Modules | ZR-MEM-001, ZENO-OS-009 |
 | [ADR-0004](../../architecture/decisions/0004-model-gateway-and-local-inference-budgets.md) | Model Gateway & Development Host Inference Budgets (<= 3B) | ZR-005, ZR-007 |
-| [ADR-0005](../../architecture/decisions/0005-phase-3-paging-and-xapic-mapping.md) | x86_64 Virtual Memory Paging & xAPIC MMIO Mapping | ZENO-OS-009, PRD Phase 3 |
+| [ADR-0005](../../architecture/decisions/0005-phase-3-paging-and-xapic-mapping.md) | x86_64 Virtual Memory Paging & xAPIC MMIO Mapping (with Amendments 1 and 2: hand-written heap, paging details, corrected lock order) | ZENO-OS-009, PRD Phase 3 |
 | [ADR-0006](../../architecture/decisions/0006-versioned-ipc-failure-containment-and-guardian.md) | Versioned IPC ABI, Kernel Isolation & Deterministic Guardian | ZR-007, ZR-EMG-001, ZR-EMG-002 |
 
 ## Implementation tracking template

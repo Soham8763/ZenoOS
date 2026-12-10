@@ -140,8 +140,9 @@ impl FramebufferConsole {
 
 impl fmt::Write for FramebufferConsole {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        for b in s.bytes() {
-            self.write_char(b);
+        // One glyph per character (not per UTF-8 byte); see kcore::text.
+        for c in s.chars() {
+            self.write_char(kcore::text::console_byte(c));
         }
         Ok(())
     }

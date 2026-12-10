@@ -28,6 +28,8 @@ As recorded in `memory.md` dated 2026-11-17:
 - Phase 3 physical frame allocator, virtual-memory manager and kernel heap: marked UP NEXT.
 - Phases 4–6: not marked complete in the supplied snapshot.
 
+**Status update, 2026-12-10 (from `memory.md` Entries 12-17):** Phase 3 is implemented (bitmap frame allocator, kernel-owned W^X page tables, xAPIC MMIO mapping, 4 MiB guarded heap) and passes its QEMU gates, including a 17-case regression suite. It has not been run on physical hardware and awaits formal sign-off after a review of Phases 1-3. Phase 4 has not started.
+
 This is documentary status, not a fresh checkout audit. Before work begins, inspect `git status`, branch, latest commit, source, Makefile and tests. If repository state differs, record the discrepancy instead of overwriting it.
 
 ## 4. Track A — ZenoOS roadmap

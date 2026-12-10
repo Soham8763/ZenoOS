@@ -101,8 +101,8 @@ ZenoOS is a **64-bit x86_64 operating system written from scratch in Rust (`#![n
 |---|---|---|
 | 1 | Limine boot, framebuffer console, serial logging | ✅ Complete, verified in QEMU |
 | 2 | GDT/TSS, IDT with all 32 exceptions, APIC timer, keyboard IRQ | ✅ Complete, verified in QEMU |
-| 3 | Physical frame allocator, kernel-owned paging, kernel heap | 🔜 Next |
-| 4 | Preemptive multitasking, synchronisation | Planned |
+| 3 | Physical frame allocator, kernel-owned paging (W^X), kernel heap | ✅ Implemented, passing QEMU gates (hardware test and formal sign-off pending) |
+| 4 | Preemptive multitasking, synchronisation | 🔜 Next |
 | 5 | PCI, NIC drivers, TCP/IP (`smoltcp`) | Planned |
 | 6 | Ring 3, capabilities, IPC, first `zenod` | Planned |
 | 7+ | Persistent encrypted storage, services, device and audio stack | Proposed |
@@ -113,10 +113,10 @@ The full sequencing, including the parallel Zeno Core track, is in the [long-ter
 
 **Early development. Honesty first:**
 
-- ZenoOS Phases 1 and 2 are implemented and were re-verified in QEMU (`-cpu max`) on 2026-11-28. The kernel is roughly 1,700 lines of Rust.
+- ZenoOS Phases 1 and 2 are implemented and verified in QEMU. **Phase 3 (memory management) is implemented and passing its QEMU gates as of 2026-12-10**: a frame allocator, kernel-owned page tables with W^X and NX, and a guarded 4 MiB heap. A formal review of Phases 1-3 is under way. The kernel is roughly 5,100 lines of Rust, about 40% of it hardware-free logic together with its host unit tests (58 passing), plus a 17-case automated QEMU regression suite.
 - **Zeno Core, the agents, voice, memory and every user-facing Zeno capability described above are specified, not built.** They are requirements and design, not features.
 - Targets such as sub-50 ms boot are goals to be measured, not claims.
-- Nothing has been validated on physical hardware yet.
+- **Nothing has been validated on physical hardware yet.** All evidence comes from QEMU; a first boot on a real laptop is planned.
 
 This project distinguishes verified facts, written specification, proposals and open questions, and does not blur them. See the [documentation guide](docs/zeno/README.md) for the evidence vocabulary.
 

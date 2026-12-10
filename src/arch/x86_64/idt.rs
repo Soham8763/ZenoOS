@@ -178,10 +178,11 @@ pub extern "C" fn exception_common(vector: u64, frame: *const ExceptionFrame) {
     crate::serial_println!("║  RFLG : {:#018x}", frame.rflags);
     crate::serial_println!("╚══════════════════════════════════════════════╝");
 
-    crate::kprintln!("\n[EXCEPTION] {} (vec={:#x})", name, vector);
-    crate::kprintln!("  RIP={:#018x}  RSP={:#018x}", frame.rip, frame.rsp);
-    crate::kprintln!("  ErrCode={:#018x}  RFLAGS={:#018x}", frame.error_code, frame.rflags);
-    crate::kprintln!("  System halted.");
+    // Never wait for the console lock here: the faulting code may hold it.
+    crate::kprintln_nowait!("\n[EXCEPTION] {} (vec={:#x})", name, vector);
+    crate::kprintln_nowait!("  RIP={:#018x}  RSP={:#018x}", frame.rip, frame.rsp);
+    crate::kprintln_nowait!("  ErrCode={:#018x}  RFLAGS={:#018x}", frame.error_code, frame.rflags);
+    crate::kprintln_nowait!("  System halted.");
 
     crate::hcf();
 }
@@ -318,16 +319,52 @@ core::arch::global_asm!(
     //   [RSP+32] = RFLAGS
     //   [RSP+40] = RSP (pre-interrupt)
     //   [RSP+48] = SS
+    // Every caller-saved register is saved before Rust code runs and restored before `iretq`,
+    // so a recoverable exception (#BP today; user-mode faults later) returns with the
+    // interrupted program's registers intact. Callee-saved registers are preserved by Rust.
     "exception_stub:",
-    "   pop rdi",              // arg 1: vector
-    "   mov rsi, rsp",          // arg 2: &ExceptionFrame
-    "   push rbx",              // save callee-saved rbx
-    "   mov rbx, rsp",          // record current rsp
-    "   and rsp, -16",          // 16-byte ABI stack alignment
+    "   push rax",
+    "   push rcx",
+    "   push rdx",
+    "   push rsi",
+    "   push rdi",
+    "   push r8",
+    "   push r9",
+    "   push r10",
+    "   push r11",             // 9 registers = 72 bytes
+    "   mov rdi, [rsp + 72]",   // arg 1: vector
+    "   lea rsi, [rsp + 80]",   // arg 2: &ExceptionFrame (error code first)
+    "   push rbp",
+    "   mov rbp, rsp",          // remember the frame position
+    "   and rsp, -16",          // 16-byte ABI stack alignment at the call
     "   call exception_common",
-    "   mov rsp, rbx",          // restore unaligned rsp
-    "   pop rbx",               // restore rbx
-    "   add rsp, 8",            // discard error code so stack top is RIP
+    "   mov rsp, rbp",
+    "   pop rbp",
+    "   pop r11",
+    "   pop r10",
+    "   pop r9",
+    "   pop r8",
+    "   pop rdi",
+    "   pop rsi",
+    "   pop rdx",
+    "   pop rcx",
+    "   pop rax",
+    "   add rsp, 16",           // discard vector and error code so the stack top is RIP
+    "   iretq",
+
+    // ── Spurious interrupts ───────────────────────────────────────────────────
+    // The Local APIC (vector 0xFF) and the 8259 master (IRQ7 -> 0x27) can raise spurious
+    // interrupts that must NOT be acknowledged. A spurious 8259 slave interrupt (IRQ15 ->
+    // 0x2F) needs an EOI to the master only (the cascade line is in service there).
+    ".global spurious_stub",
+    "spurious_stub:",
+    "   iretq",
+    ".global pic_spurious_slave_stub",
+    "pic_spurious_slave_stub:",
+    "   push rax",
+    "   mov al, 0x20",
+    "   out 0x20, al",
+    "   pop rax",
     "   iretq",
 
     // ── APIC Timer stub (vector 0x20) ─────────────────────────────────────────
@@ -344,7 +381,9 @@ core::arch::global_asm!(
     "   push r9",
     "   push r10",
     "   push r11",
+    "   and rsp, -16",         // 16-byte ABI alignment at the call (9 saved regs sit at rbp-72)
     "   call apic_timer_handler",
+    "   lea rsp, [rbp - 72]",
     "   pop r11",
     "   pop r10",
     "   pop r9",
@@ -371,7 +410,9 @@ core::arch::global_asm!(
     "   push r9",
     "   push r10",
     "   push r11",
+    "   and rsp, -16",         // 16-byte ABI alignment at the call (9 saved regs sit at rbp-72)
     "   call keyboard_handler",
+    "   lea rsp, [rbp - 72]",
     "   pop r11",
     "   pop r10",
     "   pop r9",
@@ -397,6 +438,8 @@ extern "C" {
     fn isr_28(); fn isr_29(); fn isr_30(); fn isr_31();
     fn apic_timer_stub();
     fn keyboard_stub();
+    fn spurious_stub();
+    fn pic_spurious_slave_stub();
 }
 
 // ── Public init ───────────────────────────────────────────────────────────────
@@ -434,6 +477,11 @@ pub fn init_idt() {
 
         // PS/2 keyboard — vector 0x21
         IDT[0x21].set_handler(keyboard_stub as *const () as u64, GATE_INTERRUPT);
+
+        // Spurious interrupts: 8259 master IRQ7 (0x27), 8259 slave IRQ15 (0x2F), APIC (0xFF).
+        IDT[0x27].set_handler(spurious_stub as *const () as u64, GATE_INTERRUPT);
+        IDT[0x2F].set_handler(pic_spurious_slave_stub as *const () as u64, GATE_INTERRUPT);
+        IDT[0xFF].set_handler(spurious_stub as *const () as u64, GATE_INTERRUPT);
 
         // Load IDTR
         IDTR.limit = (core::mem::size_of::<[IdtEntry; 256]>() - 1) as u16;

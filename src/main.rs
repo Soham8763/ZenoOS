@@ -70,6 +70,24 @@ macro_rules! kprintln {
     }};
 }
 
+/// Like `kprintln!`, but for the panic and exception paths: serial always, the screen only if the
+/// console lock is free. Those paths can run while the interrupted code holds the console lock,
+/// and waiting for it would deadlock the machine instead of reporting the failure.
+#[macro_export]
+macro_rules! kprintln_nowait {
+    ($($arg:tt)*) => {{
+        $crate::print_fmt_nowait(format_args!($($arg)*));
+        $crate::print_fmt_nowait(format_args!("\n"));
+    }};
+}
+
+pub fn print_fmt_nowait(args: core::fmt::Arguments) {
+    serial::_print(args);
+    if let Some(mut console) = CONSOLE.try_lock() {
+        let _ = console.write_fmt(args);
+    }
+}
+
 pub fn print_fmt(args: core::fmt::Arguments) {
     serial::_print(args);
     let mut console = CONSOLE.lock();
@@ -115,6 +133,10 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
+    if !SerialPort::is_present() {
+        kprintln!("[ZenoOS] No serial port detected: output goes to the screen only.");
+    }
+
     // Print welcome banner
     kprintln!("============================================================");
     kprintln!("                 ZENO-OS :: BARE-METAL KERNEL                ");
@@ -139,19 +161,29 @@ pub extern "C" fn _start() -> ! {
     if let Some(memmap) = MEMMAP_REQUEST.response() {
         let entries = memmap.entries();
         let mut total_usable_bytes: u64 = 0;
-        let mut total_ram_bytes: u64 = 0;
+        let mut ram_backed_bytes: u64 = 0;
 
         for &entry in entries {
-            total_ram_bytes += entry.length;
-            if entry.entry_type == LIMINE_MEMMAP_USABLE {
-                total_usable_bytes += entry.length;
+            // RAM-backed types only. Reserved ranges and device memory (e.g. the PCI hole or a
+            // 64-bit MMIO window) are address space, not RAM: counting them reported 12 GB on a
+            // 512 MiB VM.
+            match entry.entry_type {
+                LIMINE_MEMMAP_USABLE => {
+                    total_usable_bytes += entry.length;
+                    ram_backed_bytes += entry.length;
+                }
+                LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE
+                | LIMINE_MEMMAP_KERNEL_AND_MODULES
+                | LIMINE_MEMMAP_ACPI_RECLAIMABLE
+                | LIMINE_MEMMAP_ACPI_NVS => ram_backed_bytes += entry.length,
+                _ => {}
             }
         }
 
         kprintln!(
-            "[+] Memory:   {} MB usable RAM (out of {} MB total physical RAM, {} entries)",
+            "[+] Memory:   {} MiB usable, {} MiB RAM-backed in total ({} map entries)",
             total_usable_bytes / (1024 * 1024),
-            total_ram_bytes / (1024 * 1024),
+            ram_backed_bytes / (1024 * 1024),
             entries.len()
         );
     } else {
@@ -288,6 +320,31 @@ pub extern "C" fn _start() -> ! {
     }
     kprintln!("[+] Phase 2: GDT/IDT/APIC active.  Interrupts ENABLED.");
 
+    // ── #BP must preserve every caller-saved register ────────────────────────
+    // Recoverable exceptions return with `iretq`, so the stub must save and restore the
+    // registers the handler (Rust code) is allowed to clobber. Load distinct values, take a
+    // breakpoint, and require every value back.
+    {
+        let (i0, i1, i2, i3, i4, i5, i6, i7, i8) = (
+            0x1111_0000_1111_0001u64, 0x2222_0000_2222_0002u64, 0x3333_0000_3333_0003u64,
+            0x4444_0000_4444_0004u64, 0x5555_0000_5555_0005u64, 0x6666_0000_6666_0006u64,
+            0x7777_0000_7777_0007u64, 0x8888_0000_8888_0008u64, 0x9999_0000_9999_0009u64,
+        );
+        let (o0, o1, o2, o3, o4, o5, o6, o7, o8): (u64, u64, u64, u64, u64, u64, u64, u64, u64);
+        // SAFETY: `int3` is handled by our non-fatal #BP path and returns to the next instruction.
+        unsafe {
+            asm!(
+                "int3",
+                inout("rax") i0 => o0, inout("rcx") i1 => o1, inout("rdx") i2 => o2,
+                inout("rsi") i3 => o3, inout("rdi") i4 => o4, inout("r8") i5 => o5,
+                inout("r9") i6 => o6, inout("r10") i7 => o7, inout("r11") i8 => o8,
+                options(nomem, nostack),
+            );
+        }
+        let preserved = (o0, o1, o2, o3, o4, o5, o6, o7, o8) == (i0, i1, i2, i3, i4, i5, i6, i7, i8);
+        serial_println!("[TEST] exception-regs ... {}", if preserved { "PASS" } else { "FAIL" });
+    }
+
     // ── Trigger a software breakpoint to verify IDT ──────────────────────────
     // The #BP handler will print a message and return cleanly.
     unsafe { asm!("int3", options(nomem, nostack)) };
@@ -330,6 +387,25 @@ fn run_exception_selftest() {
         serial_println!("[SELFTEST] triggering #PF");
         // SAFETY: intentionally faults; this address is not mapped by Limine.
         core::ptr::write_volatile(0x0000_1000_0000_0000 as *mut u8, 0);
+    }
+
+    // Console scrolling: print far more lines than the screen holds. The harness takes a
+    // screendump afterwards and checks the screen is full, anchored at the top and within margins.
+    #[cfg(feature = "selftest-console-scroll")]
+    {
+        for i in 0..120 {
+            kprintln!("scroll test line {:03} - the quick brown fox jumps over the lazy dog", i);
+        }
+        serial_println!("[SELFTEST] console scroll done");
+    }
+
+    // Spurious-interrupt vectors must be survivable: raise each one in software.
+    #[cfg(feature = "selftest-spurious")]
+    unsafe {
+        serial_println!("[SELFTEST] raising spurious vectors 0x27, 0x2f and 0xff");
+        // SAFETY: each vector has a handler that returns with `iretq`.
+        asm!("int 0x27", "int 0x2f", "int 0xff", options(nomem));
+        serial_println!("[SELFTEST] spurious vectors survived");
     }
 
     // W^X: write to kernel code (read-only + CR0.WP) must fault with error code 0x3 (P|W).
@@ -397,8 +473,8 @@ pub fn hcf() -> ! {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    serial_println!("\n[KERNEL PANIC] {}", info);
-    kprintln!("\n[KERNEL PANIC] {}", info);
+    // `kprintln_nowait!` prints to serial once and to the screen if the console is free.
+    kprintln_nowait!("\n[KERNEL PANIC] {}", info);
 
     // A panic must never re-run initialisation: print and halt.
     hcf();
