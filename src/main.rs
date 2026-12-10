@@ -1,6 +1,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod arch;
 mod font;
 mod limine;
@@ -253,6 +255,18 @@ pub extern "C" fn _start() -> ! {
     kprintln!("[+] Paging:   kernel-owned page tables active (W^X)");
     mm::paging::selftest(hhdm_offset, root);
 
+    // 4b. Phase 3 step 4: kernel heap (needs the page tables and frame allocator above).
+    if let Err(e) = mm::heap::init() {
+        panic!("kernel heap init failed: {:?}", e);
+    }
+    serial_println!(
+        "[ZenoOS] Kernel heap: {} KiB at {:#x} (free-list, coalescing, guard pages).",
+        mm::heap::HEAP_SIZE / 1024,
+        mm::heap::HEAP_START
+    );
+    kprintln!("[+] Heap:     {} MiB kernel heap active", mm::heap::HEAP_SIZE / (1024 * 1024));
+    mm::heap::selftest();
+
     // 5. Initialize the Local APIC (masks PIC, enables APIC, programs timer).
     arch::x86_64::apic::init_apic();
     match arch::x86_64::apic::mmio_selftest() {
@@ -341,6 +355,23 @@ fn run_exception_selftest() {
         // SAFETY: intentionally faults; .data is mapped RW+NX so the instruction fetch must trap.
         let f: extern "C" fn() = core::mem::transmute(core::ptr::addr_of!(mm::paging::DATA_PROBE));
         f();
+    }
+
+    // Heap guard page: writing one byte past the heap must fault (not present, write = 0x2).
+    #[cfg(feature = "selftest-heap-guard")]
+    unsafe {
+        serial_println!("[SELFTEST] writing one byte past the kernel heap");
+        // SAFETY: intentionally faults; the page after the heap is deliberately unmapped.
+        core::ptr::write_volatile((mm::heap::HEAP_START + mm::heap::HEAP_SIZE as u64) as *mut u8, 0);
+    }
+
+    // Out of memory: an allocation the heap cannot satisfy must end in a controlled panic with
+    // the allocator's message, not an exception or corruption.
+    #[cfg(feature = "selftest-oom")]
+    {
+        serial_println!("[SELFTEST] requesting more memory than the heap has");
+        let v: alloc::vec::Vec<u8> = alloc::vec::Vec::with_capacity(mm::heap::HEAP_SIZE * 2);
+        core::hint::black_box(&v);
     }
 
     // #DF: point RSP at unmapped memory and raise #BP. The CPU cannot push the
