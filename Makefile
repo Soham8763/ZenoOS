@@ -7,7 +7,7 @@ ISO_DIR := build/iso_root
 LIMINE_SHARE ?= $(shell brew --prefix limine 2>/dev/null)/share/limine
 LIMINE_BIN ?= $(shell which limine 2>/dev/null)
 
-.PHONY: all build iso run test clean
+.PHONY: all build iso run test unit-test clean
 
 all: iso
 
@@ -50,6 +50,11 @@ iso: build
 
 run: iso
 	qemu-system-x86_64 -cpu max -cdrom $(ISO) -serial stdio -m 512M
+
+# Host-side unit tests for hardware-free logic in src/kcore (fast, no QEMU)
+HOST_TARGET := $(shell $(HOME)/.cargo/bin/rustc -vV | sed -n 's/^host: //p')
+unit-test:
+	$(CARGO) test --lib --target $(HOST_TARGET)
 
 # Automated QEMU regression suite (see scripts/qemu-test.sh)
 test:

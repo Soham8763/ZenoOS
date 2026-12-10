@@ -17,7 +17,9 @@ use core::mem;
 // ── Segment selector constants ────────────────────────────────────────────────
 pub const KERNEL_CODE_SEL: u16 = 1 << 3; // GDT slot 1, RPL 0
 pub const KERNEL_DATA_SEL: u16 = 2 << 3; // GDT slot 2, RPL 0
+#[allow(dead_code)] // used from Phase 6 (Ring 3 transition)
 pub const USER_CODE_SEL: u16 = (3 << 3) | 3; // GDT slot 3, RPL 3
+#[allow(dead_code)] // used from Phase 6 (Ring 3 transition)
 pub const USER_DATA_SEL: u16 = (4 << 3) | 3; // GDT slot 4, RPL 3
 pub const TSS_SEL: u16 = 5 << 3;             // GDT slots 5+6, RPL 0
 
@@ -32,6 +34,7 @@ const ACCESS_TSS: u8 = 0x09;         // available 64-bit TSS
 
 // Flags nibble: 64-bit mode, 1-byte granularity (limit interpreted in bytes)
 const FLAG_LONG: u8 = 1 << 1; // "L" bit  → 64-bit code
+#[allow(dead_code)] // documents the G bit; 64-bit flat segments don't use it
 const FLAG_GRAN: u8 = 1 << 3; // "G" bit  → page granularity (not used in 64-bit flat mode)
 
 /// Pack an x86-64 segment descriptor into a u64.
@@ -117,7 +120,7 @@ pub fn init_gdt() {
         // The stack grows down, so we pass the address of the byte just past
         // the array end.
         TSS.ist[0] = {
-            let top = DOUBLE_FAULT_STACK.0.as_ptr() as u64 + 4096;
+            let top = core::ptr::addr_of!(DOUBLE_FAULT_STACK) as u64 + 4096;
             top
         };
 
@@ -129,7 +132,7 @@ pub fn init_gdt() {
         GDT[4] = make_seg(ACCESS_PRESENT | ACCESS_DPL3 | ACCESS_CODE_DATA | ACCESS_RW, 0); // user data
 
         // TSS descriptor: 16-byte "system descriptor" that occupies two GDT slots.
-        let tss_base = &TSS as *const _ as u64;
+        let tss_base = core::ptr::addr_of!(TSS) as u64;
         let tss_limit = (mem::size_of::<TaskStateSegment>() - 1) as u64;
 
         // Low 8 bytes
@@ -144,7 +147,7 @@ pub fn init_gdt() {
 
         // ── Load GDTR ────────────────────────────────────────────────────────
         GDTR.limit = (mem::size_of::<[u64; 7]>() - 1) as u16;
-        GDTR.base = GDT.as_ptr() as u64;
+        GDTR.base = core::ptr::addr_of!(GDT) as u64;
 
         asm!(
             "lgdt [{gdtr}]",
@@ -161,7 +164,7 @@ pub fn init_gdt() {
             "mov fs, ax",
             "mov gs, ax",
             "mov ss, ax",
-            gdtr = in(reg) &GDTR as *const _,
+            gdtr = in(reg) core::ptr::addr_of!(GDTR),
             kcs = const KERNEL_CODE_SEL as u64,
             kds = const KERNEL_DATA_SEL as u64,
             tmp = lateout(reg) _,

@@ -34,6 +34,7 @@ pub struct IdtEntry {
 }
 
 const GATE_INTERRUPT: u8 = 0x8E; // present, DPL 0, 64-bit interrupt gate
+#[allow(dead_code)] // trap gates are not used yet
 const GATE_TRAP: u8 = 0x8F;      // present, DPL 0, 64-bit trap gate (don't mask IF)
 const GATE_INT_DPL3: u8 = 0xEE;  // present, DPL 3, 64-bit interrupt gate (for int3 from user)
 
@@ -163,6 +164,13 @@ pub extern "C" fn exception_common(vector: u64, frame: *const ExceptionFrame) {
     crate::serial_println!("╠══════════════════════════════════════════════╣");
     crate::serial_println!("║  Vec  : {:#04x}  {}", vector, name);
     crate::serial_println!("║  ErrC : {:#018x}", frame.error_code);
+    if vector == 14 {
+        // CR2 holds the faulting virtual address of a page fault.
+        let cr2: u64;
+        // SAFETY: reads CR2 only.
+        unsafe { core::arch::asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
+        crate::serial_println!("║  CR2  : {:#018x}", cr2);
+    }
     crate::serial_println!("║  RIP  : {:#018x}", frame.rip);
     crate::serial_println!("║  CS   : {:#06x}", frame.cs);
     crate::serial_println!("║  RSP  : {:#018x}", frame.rsp);
@@ -429,11 +437,11 @@ pub fn init_idt() {
 
         // Load IDTR
         IDTR.limit = (core::mem::size_of::<[IdtEntry; 256]>() - 1) as u16;
-        IDTR.base = IDT.as_ptr() as u64;
+        IDTR.base = core::ptr::addr_of!(IDT) as u64;
 
         asm!(
             "lidt [{idtr}]",
-            idtr = in(reg) &IDTR as *const _,
+            idtr = in(reg) core::ptr::addr_of!(IDTR),
             options(nostack),
         );
     }

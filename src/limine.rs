@@ -169,6 +169,47 @@ pub struct HhdmResponse {
     pub offset: u64,
 }
 
+// Executable (kernel) Address Request: physical and virtual base of the loaded kernel image.
+#[repr(C)]
+pub struct ExecutableAddressRequest {
+    pub id: [u64; 4],
+    pub revision: u64,
+    pub response: *const ExecutableAddressResponse,
+}
+
+unsafe impl Sync for ExecutableAddressRequest {}
+
+impl ExecutableAddressRequest {
+    pub const fn new() -> Self {
+        Self {
+            id: [
+                LIMINE_COMMON_MAGIC[0],
+                LIMINE_COMMON_MAGIC[1],
+                0x71ba76863cc55f63,
+                0xb2644a48c516a487,
+            ],
+            revision: 0,
+            response: core::ptr::null(),
+        }
+    }
+
+    pub fn response(&self) -> Option<&'static ExecutableAddressResponse> {
+        let resp_ptr = unsafe { core::ptr::read_volatile(&self.response) };
+        if resp_ptr.is_null() {
+            None
+        } else {
+            unsafe { Some(&*resp_ptr) }
+        }
+    }
+}
+
+#[repr(C)]
+pub struct ExecutableAddressResponse {
+    pub revision: u64,
+    pub physical_base: u64,
+    pub virtual_base: u64,
+}
+
 // Memory Map Request
 #[repr(C)]
 pub struct MemmapRequest {

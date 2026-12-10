@@ -5,6 +5,11 @@ edition = "2021"
 
 [dependencies]
 
+# Hardware-free kernel logic, unit-testable on the host (`make unit-test`).
+[lib]
+name = "kcore"
+path = "src/kcore/lib.rs"
+
 [profile.dev]
 panic = "abort"
 debug = 1
@@ -24,3 +29,6 @@ selftest-de = []
 selftest-gp = []
 selftest-pf = []
 selftest-df = []
+selftest-wx-text = []
+selftest-wx-rodata = []
+selftest-nx-exec = []

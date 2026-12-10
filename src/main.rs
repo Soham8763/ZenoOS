@@ -4,6 +4,7 @@
 mod arch;
 mod font;
 mod limine;
+mod mm;
 mod serial;
 mod sync;
 mod writer;
@@ -40,6 +41,10 @@ static HHDM_REQUEST: HhdmRequest = HhdmRequest::new();
 #[used]
 #[link_section = ".requests"]
 static MEMMAP_REQUEST: MemmapRequest = MemmapRequest::new();
+
+#[used]
+#[link_section = ".requests"]
+static EXECUTABLE_ADDRESS_REQUEST: ExecutableAddressRequest = ExecutableAddressRequest::new();
 
 #[used]
 #[link_section = ".requests_end_marker"]
@@ -168,18 +173,105 @@ pub extern "C" fn _start() -> ! {
     // 2. Load the Interrupt Descriptor Table (IDT).
     arch::x86_64::idt::init_idt();
 
-    // 3. Initialize the Local APIC (masks PIC, enables APIC, programs timer).
+    // 2b. Identify the CPU. Printed so a hardware test log records exactly what booted.
+    let cpu = arch::x86_64::cpu::identify();
+    serial_println!(
+        "[ZenoOS] CPU: {} | {} | apic={} x2apic={} nx={}",
+        cpu.vendor(),
+        cpu.brand(),
+        cpu.features.apic,
+        cpu.features.x2apic,
+        cpu.features.nx
+    );
+    kprintln!("[+] CPU:      {} ({})", cpu.brand(), cpu.vendor());
+
+    // 3. Phase 3 step 1: physical frame allocator (bitmap built from the Limine memory map).
     let hhdm_offset = HHDM_OFFSET.load(Ordering::Relaxed);
-    if hhdm_offset != 0 {
-        arch::x86_64::apic::init_apic(hhdm_offset);
-    } else {
-        serial_println!("[ZenoOS WARN] HHDM offset is 0 — skipping APIC init.");
+    if hhdm_offset == 0 {
+        panic!("HHDM offset missing: cannot initialise the frame allocator");
+    }
+    let memmap = MEMMAP_REQUEST.response().expect("memory map missing: cannot initialise the frame allocator");
+    let frame_stats = match mm::frame::init(memmap.entries(), hhdm_offset) {
+        Ok(s) => s,
+        Err(e) => panic!("frame allocator init failed: {:?}", e),
+    };
+    serial_println!(
+        "[ZenoOS] Frame allocator: {} frames tracked ({} MiB), {} free ({} MiB), bitmap {} KiB @ phys {:#x}.",
+        frame_stats.total_frames,
+        frame_stats.total_frames * 4096 / (1024 * 1024),
+        frame_stats.free_frames,
+        frame_stats.free_frames * 4096 / (1024 * 1024),
+        frame_stats.bitmap_bytes / 1024,
+        frame_stats.bitmap_phys
+    );
+    kprintln!(
+        "[+] Frames:   {} MiB free of {} MiB tracked",
+        frame_stats.free_frames * 4096 / (1024 * 1024),
+        frame_stats.total_frames * 4096 / (1024 * 1024)
+    );
+    mm::frame::selftest(memmap.entries(), &frame_stats);
+
+    // 4. Phase 3 step 2: replace Limine's page tables with kernel-owned, W^X tables.
+    //    The tables use the NX bit, which is reserved-and-faulting without EFER.NXE, and
+    //    EFER.NXE cannot be set on a CPU without NX: refuse early with a clear message.
+    if !cpu.features.nx {
+        panic!("this CPU lacks the NX (no-execute) bit; ZenoOS requires it for W^X page tables");
+    }
+    let exe = EXECUTABLE_ADDRESS_REQUEST
+        .response()
+        .expect("executable address missing: cannot build kernel page tables");
+    serial_println!(
+        "[ZenoOS] Kernel image: phys {:#x}, virt {:#x}.",
+        exe.physical_base,
+        exe.virtual_base
+    );
+    let (tables, build_stats) =
+        match mm::paging::build(memmap.entries(), hhdm_offset, exe.physical_base, exe.virtual_base) {
+            Ok(t) => t,
+            Err(e) => panic!("kernel page-table build failed: {:?}", e),
+        };
+    let fb_addr = FRAMEBUFFER_REQUEST
+        .response()
+        .and_then(|r| r.framebuffers().first().map(|fb| fb.address as u64));
+    let memmap_resp_addr = memmap as *const _ as u64;
+    if !mm::paging::preflight(&tables, hhdm_offset, exe.physical_base, exe.virtual_base, fb_addr, memmap_resp_addr) {
+        panic!("page-table preflight failed: refusing to switch CR3");
+    }
+    let root = tables.root();
+    serial_println!(
+        "[ZenoOS] Page tables built: {} MiB via HHDM, kernel text {} KiB RX / rodata {} KiB R / data {} KiB RW.",
+        build_stats.hhdm_bytes / (1024 * 1024),
+        build_stats.text_bytes / 1024,
+        build_stats.rodata_bytes / 1024,
+        build_stats.data_bytes / 1024
+    );
+    // SAFETY: `preflight` just proved the new tables map this code, the stack, kernel data,
+    // the Limine responses and the framebuffer; interrupts are still disabled.
+    unsafe { mm::paging::activate(root) };
+    mm::paging::install(tables);
+    serial_println!("[ZenoOS] CR3 switched to kernel-owned page tables (root {:#x}); NX and WP enforced.", root);
+    kprintln!("[+] Paging:   kernel-owned page tables active (W^X)");
+    mm::paging::selftest(hhdm_offset, root);
+
+    // 5. Initialize the Local APIC (masks PIC, enables APIC, programs timer).
+    arch::x86_64::apic::init_apic();
+    match arch::x86_64::apic::mmio_selftest() {
+        Some(true) => serial_println!("[TEST] apic-mmio ... PASS"),
+        Some(false) => serial_println!("[TEST] apic-mmio ... FAIL"),
+        None => serial_println!("[TEST] apic-mmio ... SKIP (x2APIC mode: no MMIO)"),
     }
 
-    // 4. Enable hardware interrupts.  From this point on the CPU will service
+    // 6. Enable hardware interrupts.  From this point on the CPU will service
     //    the APIC timer and PS/2 keyboard IRQs.
     unsafe { asm!("sti", options(nomem, nostack)) };
     serial_println!("[ZenoOS] Hardware interrupts ENABLED.  Phase 2 active.");
+
+    // Spinlocks must disable interrupts while held (see src/sync.rs).
+    if sync::selftest() {
+        serial_println!("[TEST] spinlock-irq ... PASS");
+    } else {
+        serial_println!("[TEST] spinlock-irq ... FAIL");
+    }
     kprintln!("[+] Phase 2: GDT/IDT/APIC active.  Interrupts ENABLED.");
 
     // ── Trigger a software breakpoint to verify IDT ──────────────────────────
@@ -224,6 +316,31 @@ fn run_exception_selftest() {
         serial_println!("[SELFTEST] triggering #PF");
         // SAFETY: intentionally faults; this address is not mapped by Limine.
         core::ptr::write_volatile(0x0000_1000_0000_0000 as *mut u8, 0);
+    }
+
+    // W^X: write to kernel code (read-only + CR0.WP) must fault with error code 0x3 (P|W).
+    #[cfg(feature = "selftest-wx-text")]
+    unsafe {
+        serial_println!("[SELFTEST] writing to kernel .text");
+        // SAFETY: intentionally faults; .text is mapped R+X.
+        core::ptr::write_volatile(run_exception_selftest as usize as *mut u8, 0x90);
+    }
+
+    // W^X: write to .rodata must fault with error code 0x3.
+    #[cfg(feature = "selftest-wx-rodata")]
+    unsafe {
+        serial_println!("[SELFTEST] writing to kernel .rodata");
+        // SAFETY: intentionally faults; .rodata is mapped read-only.
+        core::ptr::write_volatile(core::ptr::addr_of!(mm::paging::RODATA_PROBE) as *mut u8, 0);
+    }
+
+    // NX: executing from a data page must fault with error code 0x11 (P|I/D).
+    #[cfg(feature = "selftest-nx-exec")]
+    unsafe {
+        serial_println!("[SELFTEST] executing from a non-executable data page");
+        // SAFETY: intentionally faults; .data is mapped RW+NX so the instruction fetch must trap.
+        let f: extern "C" fn() = core::mem::transmute(core::ptr::addr_of!(mm::paging::DATA_PROBE));
+        f();
     }
 
     // #DF: point RSP at unmapped memory and raise #BP. The CPU cannot push the
