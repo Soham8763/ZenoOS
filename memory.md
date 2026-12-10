@@ -324,6 +324,28 @@
 
 ---
 
+### 📅 Entry 16: 2026-12-10 — Phase 3 Step 4: Kernel Heap (branch `feat/kernel-heap`, stacked on `feat/memory-management`)
+* **Phase:** 3, step 4 of 4. **All four Phase 3 steps are now implemented.** Formal sign-off is deliberately held until the full review of Phases 1-3 that the owner asked for. No `phase-3-verified` tag has been created.
+* **ADR:** ADR-0005 Amendment 1 (A1 hand-written heap, A3 lock order as corrected by Amendment 2).
+* **Built:**
+  * `src/kcore/heap.rs` (hardware-free): `FreeListHeap`, an address-ordered intrusive free list (nodes live inside free blocks, 16-byte granularity). First-fit with block splitting, any power-of-two alignment (leading padding stays allocatable), coalescing with both neighbours, and a validating `dealloc` that rejects out-of-region, misaligned and overlapping (double-free) blocks without touching the list.
+  * `src/mm/heap.rs`: 4 MiB region at `0xffffc00000000000`, each page backed by a separately allocated frame and mapped RW+NX through the kernel page tables; `#[global_allocator]` behind the interrupt-disabling spinlock; the pages immediately before and after the region are unmapped guard pages. `GlobalAlloc::alloc` returns null on exhaustion (callers can use `try_reserve`); an unhandled failure panics with the allocator's message; an invalid free panics with the pointer and error.
+  * `main.rs`: `extern crate alloc`; the heap initialises right after the paging self-test and runs `[TEST] heap` (16 checks).
+  * Cargo features `selftest-heap-guard` and `selftest-oom`.
+* **Design points:** lock order heap -> page tables -> frames (Amendment 2); the heap is never used from an ISR; no external dependency was added.
+* **Evidence (2026-12-10):**
+  * `make unit-test`: 52 passed, 0 failed (12 new heap tests incl. all six free-order coalescing cases, alignment splitting, exhaustion, double-free/bad-pointer rejection with no state change, and a 20,000-step random alloc/free run that checks content integrity, non-overlap and exact byte accounting).
+  * `./scripts/qemu-test.sh`: 14 cases, all PASS (boot-max, boot-qemu64, kbd-max, kbd-qemu64, no-nx, exc-de/gp/pf, exc-heap-guard, exc-oom, exc-df, exc-wx-text, exc-wx-rodata, exc-nx-exec); `SUITE: OK`.
+  * Serial: `Kernel heap: 4096 KiB at 0xffffc00000000000`; 16 `[TEST] heap:` checks `ok` covering `Box<u64>`, `Vec<u8>` to 10,000 elements, `Box<[u64]>`, `String`/`format!`, a 300-entry `BTreeMap`, 4 KiB-aligned allocation, a 3,000-step churn, `try_reserve` failure beyond the heap, a 3 MiB reservation succeeding then a second one failing then succeeding after the first is freed, guard pages unmapped, pages RW+NX, and everything coalescing back to one free block.
+  * `exc-heap-guard`: writing one byte past the heap faults, `ErrC 0x2`, `CR2 = 0xffffc00000400000` (exactly the heap end). `exc-oom`: `memory allocation of 8388608 bytes failed` as a controlled panic with no exception dump.
+  * `cargo build --release`: 0 warnings.
+* **PRD Phase 3 gate check:** "Allocating dynamic structures (`Vec<u8>`, `Box<[u64]>`, `String`) works without panics" is met in QEMU; "out-of-memory states are gracefully trapped" is met (recoverable via `try_reserve`; unhandled OOM is a controlled panic). ADR-0005 A4 items met: boot-qemu64 PASS, frame allocator, W^X, heap, regression of exc-* cases. **Not met:** the smoke boot on named physical hardware (D-01).
+* **Not verified:** real hardware; heap behaviour under interrupt load (nothing allocates from ISRs by design); heap size is fixed (no growth).
+* **Debt:** D-04 and D-09 PAID. Still due before Phase 4 starts: D-02 (ISR logging ring buffer), D-03 (per-CPU-ready scheduler state, a design rule), D-06 (owner review of ADRs 0002, 0003, 0006), D-18 (kernel stack with guard page). Before the hardware test: D-14 remainder, D-16.
+* **Next:** (1) owner-requested review of everything from the start through Phase 3; (2) D-16 console fixes; (3) pay the Phase 4 pre-requisites above; (4) Phase 4 design (ADR for process/thread model, TCB and context switch).
+
+---
+
 ## 3. Phase-Wise Progress Tracker
 
 - [x] **Phase 0: Pre-study & Architectural Pivot** *(Completed: 2026-11-04)*
@@ -348,10 +370,10 @@
   - [x] APIC Timer calibration for periodic system ticks (~100 Hz).
   - [x] PS/2 Keyboard interrupt driver for interactive console typing. *(Verified 2026-12-08 under QEMU `-cpu max` by injecting keys through the monitor: `[KBD] key: z e n o`, no exceptions. Not verified on real hardware.)*
 
-- [ ] **Phase 3: Physical & Virtual Memory Management** *(IN PROGRESS: steps 1-3 of 4 done, branch `feat/memory-management`; step 4 heap remains)*
+- [ ] **Phase 3: Physical & Virtual Memory Management** *(IMPLEMENTATION COMPLETE 2026-12-10, all four steps; formal sign-off waits for the owner-requested full review of Phases 1-3; branch `feat/kernel-heap`)*
   - [x] Physical Frame Allocator (Bitmap Allocator from Limine memory map). *(2026-12-08, Entry 12)*
   - [x] Virtual Memory Paging manager using Limine HHDM. *(kernel-owned page tables + W^X, 2026-12-08, Entry 13)*
-  - [ ] Kernel Heap Allocator (`linked_list_allocator`) enabling `alloc` (`Box`, `Vec`, `String`).
+  - [x] Kernel Heap Allocator enabling `alloc` (`Box`, `Vec`, `String`, `BTreeMap`). *(Hand-written free-list, no crate, 2026-12-10, Entry 16.)*
 
 - [ ] **Phase 4: Preemptive Multitasking & Context Switching**
   - [ ] Process/Thread control block (TCB).
@@ -382,12 +404,12 @@
 | D-01 | **No physical-hardware testing.** All evidence is QEMU. APIC/PIT behaviour, framebuffer-only debug output (laptops rarely have COM1) and the RTL8111 NIC (Phase 5) are unvalidated. | **High.** A first boot after several phases can fail in many independent ways at once. | Smoke boot after **Phase 3**; NIC validation in **Phase 5** | Boot the ISO on one named laptop; record model, CPU, firmware mode (UEFI/BIOS) and result in `memory.md`. **Candidate:** owner's old HP Pavilion **g6 series** (4 GB RAM; roughly 2011-2013, Intel Core 2nd/3rd gen or AMD A/E-series variants; product number, CPU and BIOS/UEFI mode not yet recorded; the boot log now prints the CPU line, so the first hardware test records it automatically); available when the owner is next at home. The development Mac is arm64 and cannot be a target. | OPEN |
 | D-02 | **ISR logging.** `apic_timer_handler` prints to serial from interrupt context (1/s). **2026-12-08 finding:** the `Spinlock` did NOT disable interrupts (PRD 3.4 and this log claimed it did); fixed in `9384670` with a boot self-test. Serial output takes no lock, so the timer ISR cannot deadlock today; the exception handlers print via `kprintln!` (console lock), so a fault while the console lock is held would still deadlock. | **High** once a preemptive scheduler exists: deadlock or jitter if a task holds the serial lock when the timer fires. | **Phase 4** start | Lock-free ring-buffer log written by ISRs, drained from the idle loop. | OPEN |
 | D-03 | **Single-core design.** BSP only; APIC timer calibrated once against the PIT; no per-CPU data. | **Medium-High.** Global "current task" style state is costly to untangle later. | Design rule in **Phase 4** (no SMP bring-up required) | Keep scheduler/current-task state behind an accessor that can become per-CPU. | OPEN |
-| D-04 | **No kernel-owned memory protection.** Runs on Limine's page tables and stack; no NX/W^X; xAPIC path crashes (`boot-qemu64` XFAIL). | Is Phase 3 itself. | **Phase 3** | ADR-0005 plan; `boot-qemu64` must flip XFAIL → PASS. | IN PROGRESS (steps 1-3 of 4 done 2026-12-08; heap remains) |
+| D-04 | **~~No kernel-owned memory protection~~ PAID 2026-12-08 (Phase 3 steps 1-4).** Kernel-owned W^X page tables, NX, write-protect, xAPIC mapping and a guarded heap are in place. Evidence: Entries 12-16; QEMU cases boot-qemu64, exc-wx-text, exc-wx-rodata, exc-nx-exec, exc-heap-guard, exc-oom. Real hardware still unverified (D-01). | - | - | - | PAID |
 | D-05 | **Hand-written Limine bindings**, unaudited vs spec; handshake continues with a warning if base revision is unsupported. New requests are needed (kernel address, modules, RSDP, maybe SMP). | **Medium.** Subtle ABI mistakes are hard to diagnose (Phase 1's constant-folding bug was this class). | Each new request, when added | Check each struct against the Limine spec; use volatile reads; add a boot assertion per request. Executable-address request added 2026-12-08 and cross-checked at boot (virtual base equals the linker's, image fits the memory-map entry). | OPEN (ongoing) |
 | D-06 | **ADRs 0001-0006 unreviewed.** Marked ACCEPTED but drafted during the documentation audit; owner confirmation outstanding. 0002 (capabilities) and 0003 (initramfs) are hard to reverse. | **Medium**, asymmetric: cheap to review now, costly to rework after Phase 6. | 0005 before **Phase 3**; 0002/0003/0006 before **Phase 4** | Project owner reviews each ADR; record the decision and date in the ADR and here. **ADR-0005 reviewed 2026-11-28: accepted with Amendment 1.** 0001-0004 and 0006 still pending. | PARTIAL (0005 done) |
 | D-07 | **Fatal faults always halt.** Correct for kernel faults; a Ring 3 fault must kill only the process (ADR-0006). | **Medium**, planned work. | **Phase 6** | Per-process fault handling in the exception path once Ring 3 exists. | OPEN (planned) |
 | D-08 | **Panic handler prints only the message.** PRD §2.1 promises stack traces and register state; exception dumps have registers but no backtrace. | **Low.** A few hours; value rises with Phase 4 debugging. | First hard-to-debug panic, or **Phase 4** | `-C force-frame-pointers`, frame-pointer stack walker, register dump in the panic path. | OPEN |
-| D-09 | **No host-side unit tests**; only in-QEMU checks. | **Low-Medium.** Pure-logic bugs (bitmap, free list) take longer to find by booting. | **Phase 3** (design for it) | Keep allocator/bitmap logic hardware-free so it can be unit-tested on the host. **Harness in place 2026-12-08** (`src/kcore` lib crate, `make unit-test`, 6 tests passing); allocator/bitmap tests land with Phase 3 step 1. | PARTIAL (harness done) |
+| D-09 | **No host-side unit tests**; only in-QEMU checks. | **Low-Medium.** Pure-logic bugs (bitmap, free list) take longer to find by booting. | **Phase 3** (design for it) | Keep allocator/bitmap logic hardware-free so it can be unit-tested on the host. **Harness in place 2026-12-08** (`src/kcore` lib crate, `make unit-test`, 6 tests passing); allocator/bitmap tests land with Phase 3 step 1. **All Phase 3 pure logic now has host tests:** frame allocator (14), page tables (15), heap (12), CPUID decoding (5), addresses (6); 52 total. | PAID |
 | D-10 | **Unmeasured targets** (boot < 50 ms, kernel RAM < 16 MB, ISO < 15 MB, build cache < 300 MB). | **Low** engineering cost; credibility risk if cited. | Before any public performance claim | Define measurement method and hardware, then measure. | OPEN |
 | D-11 | **No licence.** README says "to be decided". | **Low** technically; relicensing is painful once outside contributions exist. | Before accepting any external contribution / first release | Project owner chooses a licence. | OPEN |
 | D-12 | **PS/2 keyboard only** (Scancode Set 1). No USB HID. | **Low** for the headless-server target. | Only if the target machine lacks PS/2 emulation | Defer; USB stack is a separate large effort. | ACCEPTED RISK |
@@ -416,7 +438,7 @@
 | GitHub About text and topics | A 347-character description and topic list were proposed on 2026-11-28; application to the repository is not confirmed. |
 | ADR review (D-06) | 0005 reviewed and amended (Amendments 1 and 2). 0001-0004 and 0006 still need owner review (before Phase 4). |
 | First hardware target (D-01) | Owner's old HP Pavilion g6 series (4 GB RAM); the owner does not have it with them. Still to record: product number, CPU, firmware mode (UEFI/BIOS) and Secure Boot state. D-15 is paid; D-14 (keyboard routing, I/O APIC) and D-16 (banner/console) should be addressed first. |
-| Phase 3 PR | Branch `feat/memory-management` is pushed (steps 1-3); no pull request raised yet. |
+| Phase 3 PRs | Owner raised the PR for `feat/memory-management` (steps 1-3) on 2026-12-10; GitHub could not merge it at the time (platform issues). `feat/kernel-heap` (step 4) is stacked on it and merges cleanly afterwards because earlier PRs were merge commits. |
 | Empty documentation directories | `docs/zeno/decisions/` and `docs/zeno/diagrams/` exist locally but are empty and untracked (git ignores empty directories); nothing references them. |
 
 ---
@@ -449,10 +471,12 @@ ZenoOS/
 │   │   ├── addr.rs          # Overflow-checked page-address arithmetic
 │   │   ├── cpuid.rs         # CPUID feature/vendor/brand decoding
 │   │   ├── frame.rs         # Two-bit (used + pool) bitmap frame allocator core
+│   │   ├── heap.rs          # Free-list heap allocator core (split, coalesce, double-free detection)
 │   │   └── paging.rs        # 4-level page-table logic, W^X enforced at map time
 │   ├── mm/                  # Kernel memory management (Phase 3)
 │   │   ├── mod.rs           # Lock order: heap -> page tables -> frames
 │   │   ├── frame.rs         # Frame allocator wrapper: memmap parsing, lock, boot self-test
+│   │   ├── heap.rs          # Kernel heap: 4 MiB guarded region, #[global_allocator], boot self-test
 │   │   └── paging.rs        # Kernel page tables: build, pre-flight, CR3 switch, map_mmio, live self-test
 │   ├── font.rs              # Embedded 8x8 ASCII glyph bitmap font
 │   ├── limine.rs            # Pure Rust Limine protocol definitions (incl. executable address)
