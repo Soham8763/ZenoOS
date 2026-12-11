@@ -70,3 +70,12 @@ Coupling the development of high-level AI orchestration, conversation management
 - Verify that `ZenoOS` builds with zero dependencies on `ZenoCore` or LLM libraries.
 - Contract test suites for Zeno Core platform adapters on macOS and Linux.
 - Formal ABI validation before `zenod` deployment on ZenoOS in OS Phase 6.
+
+
+## Review note (2026-12-11)
+
+Reviewed by Claude on the owner's delegation ("do it yourself"). This is the same agent that wrote the surrounding code, not an independent review; status stays ACCEPTED as recorded by the owner on 2026-11-17, and the owner may overrule any note below.
+
+- Sound. No change to the decision.
+- Stale wording: Option C says "Phase 3 next"; Phase 3 is now implemented (see `memory.md`). Historical text left as written.
+- Verification item "ZenoOS builds with zero dependencies on ZenoCore or LLM libraries" holds today (only `limine`-protocol code and `kcore`); worth a CI check later.

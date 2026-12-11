@@ -58,3 +58,11 @@ However, artificial hard-coded model limitations in Zeno Core would compromise t
 - Measure resident memory of Zeno Core on macOS under active local inference to ensure total process footprint remains below 3.5 GB.
 - Contract tests verifying that switching from a local Ollama 3B model to a remote endpoint requires zero changes to memory, policy, or action broker logic.
 
+
+
+## Review note (2026-12-11)
+
+Reviewed by Claude on the owner's delegation ("do it yourself"). This is the same agent that wrote the surrounding code, not an independent review; status stays ACCEPTED as recorded by the owner on 2026-11-17, and the owner may overrule any note below.
+
+- Sound. No kernel impact; applies to Zeno Core on the host only.
+- The 3.5 GB resident-memory target is a measurable gate but has not been measured (no Zeno Core code exists yet).

@@ -56,3 +56,12 @@ Designing and building a crash-consistent, encrypted, journaling filesystem is a
 - In Phase 6, verify that `LimineModuleRequest` successfully provides the address and length of an embedded ELF binary.
 - Verify that the binary is mapped to user pages and executed in Ring 3 without requiring block storage access.
 
+
+
+## Review note (2026-12-11)
+
+Reviewed by Claude on the owner's delegation ("do it yourself"). This is the same agent that wrote the surrounding code, not an independent review; status stays ACCEPTED as recorded by the owner on 2026-11-17, and the owner may overrule any note below.
+
+- Sound. No change to the decision.
+- Implementation note for Phase 6: Limine module memory is reported in the memory map as a bootloader-type region; the frame allocator must keep it reserved until the ELF is copied or mapped (the current allocator only pools usable regions, so this holds by default).
+- Loading an ELF needs bounds-checked header parsing: treat the module as untrusted input and fuzz/unit-test the parser in `kcore`.

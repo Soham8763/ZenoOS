@@ -67,3 +67,13 @@ This proposal poses critical security and ethical vulnerabilities:
 - Scope tests: Verify that a process granted a capability for `127.0.0.1` cannot transmit to external subnets.
 - Revocation tests: Verify that revoking a handle in the kernel immediately causes subsequent operations to fail.
 
+
+
+## Review note (2026-12-11)
+
+Reviewed by Claude on the owner's delegation ("do it yourself"). This is the same agent that wrote the surrounding code, not an independent review; status stays ACCEPTED as recorded by the owner on 2026-11-17, and the owner may overrule any note below.
+
+- Sound. No change to the decision.
+- Clarify before Phase 6: the verification plan says an unprivileged raw transmit gives "`EPERM` or a General Protection Fault". Pick one. Recommendation: return an error code (`EPERM`-style) from the syscall and audit it; a fault would kill the process for an expected, recoverable denial.
+- "Non-extendable expiration timestamp" needs a monotonic kernel clock; the APIC tick counter (`TICK_COUNT`) is the current candidate but drifts and is per-boot only.
+- Raw network access depends on the Phase 5 NIC driver; the capability table itself is Phase 6.

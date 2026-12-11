@@ -50,3 +50,13 @@ The audit identified critical operational risks regarding userspace integration 
 - Fault-injection tests in OS Phase 6: Deliberately trigger a crash in a Ring 3 process and verify the kernel continues executing unaffected.
 - Emergency drill tests in Zeno Core: Simulate network and LLM offline states; verify SOS dispatch activates deterministically.
 
+
+
+## Review note (2026-12-11)
+
+Reviewed by Claude on the owner's delegation ("do it yourself"). This is the same agent that wrote the surrounding code, not an independent review; status stays ACCEPTED as recorded by the owner on 2026-11-17, and the owner may overrule any note below.
+
+- Direction is right; two gaps to close in a Phase 4/6 ADR:
+  1. **Where Guardian runs is unspecified.** Decision 3 says "high-priority routines" without naming Ring 0 or Ring 3. Recommendation: a separate, minimal Ring 3 service with its own capabilities, never in the kernel and never in `zenod`, so an LLM-side failure cannot take it down and the kernel stays small.
+  2. **Exception policy is not yet true in code.** Today every CPU exception halts the machine (correct for kernel faults). Decision 1 needs the dispatcher to distinguish a Ring 3 fault (terminate the process) from a Ring 0 fault (panic) using the saved CS; this is a Phase 6 deliverable and must have a fault-injection test, as the verification plan states.
+- IPC message limits and versioning format are still to be specified; they need their own ADR before any syscall is implemented.
