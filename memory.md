@@ -367,6 +367,14 @@
 
 ---
 
+### 📅 Entry 18: 2026-12-11 — ADR review (D-06) and kernel stack guard (D-18) (branch `feat/kernel-stack-guard`)
+* **ADR review:** the owner delegated the review of ADRs 0001-0004 and 0006 to Claude. Review notes were appended to each ADR (commit on `fix/review-findings-and-console`). No decision reversed. Open points: 0002 denial should be an error code, not a fault; 0006 does not say where Guardian runs (recommended: separate Ring 3 service) and the exception policy for Ring 3 faults is not yet implemented. Not an independent review.
+* **D-18:** boot now moves onto a kernel-owned 64 KiB stack with unmapped guard pages (`src/mm/stack.rs`). `exc-stack-guard` proves an overflow is reported as #DF (RSP in the guard page) instead of corrupting memory.
+* **Evidence:** `cargo build --release` 0 warnings; `make unit-test` 58 passed; `./scripts/qemu-test.sh` 18/18 PASS, SUITE: OK.
+* **Hardware work deferred:** the HP g6 is about a week away; D-01/D-14 wait.
+* **Remaining before Phase 4:** D-02 (ISR log ring buffer), D-03 (scheduler state design rule), then a Phase 4 ADR.
+* **Not verified:** real hardware; stack depth needs under load (64 KiB is a guess, no measurement).
+
 ## 3. Phase-Wise Progress Tracker
 
 - [x] **Phase 0: Pre-study & Architectural Pivot** *(Completed: 2026-11-04)*
@@ -439,7 +447,7 @@
 | D-15 | **~~No CPUID check before enabling `EFER.NXE`~~ PAID 2026-12-08.** `arch::x86_64::cpu::identify()` decodes CPUID (host-tested in `kcore::cpuid`); boot now panics with a clear message if the CPU lacks NX, before building any NX page tables. Evidence: QEMU case `no-nx` (`-cpu qemu64,-nx`) passes: `nx=false`, `this CPU lacks the NX (no-execute) bit; ZenoOS requires it for W^X page tables`, no exception dump. | - | - | - | PAID |
 | D-16 | **~~Boot banner and console inaccuracies~~ PAID 2026-12-10.** RAM is now reported as RAM-backed types only (`510 MiB usable, 511 MiB RAM-backed`); the console draws one glyph per *character* via `kcore::text::console_byte` (6 host tests) so em dashes and arrows no longer vanish; scrolling is tested (`console-scroll`: 120 lines, screendump check, and a visual check of the screenshot); panic messages print once on serial. | - | - | - | PAID |
 | D-17 | **No contiguous or DMA-constrained frame allocation.** PRD 3.2 requires contiguous physical memory for NIC DMA; `FrameBitmap` hands out single frames only. | **Medium** | **Phase 5** | Add `alloc_contiguous(count, align, max_addr)` to `kcore::frame` with host tests. | OPEN |
-| D-18 | **Kernel still runs on Limine's boot stack** (in bootloader-reclaimable memory, ~1 MiB of it in QEMU, kept mapped and reserved); no guard page. | **Medium** (stack overflow corrupts memory silently). | **Phase 4** (per-task stacks) | Allocate a kernel stack with an unmapped guard page and switch to it; reclaim bootloader memory once Limine data is no longer needed. | OPEN |
+| D-18 | **Kernel still runs on Limine's boot stack** (in bootloader-reclaimable memory, ~1 MiB of it in QEMU, kept mapped and reserved); no guard page. | **Medium** (stack overflow corrupts memory silently). | **Phase 4** (per-task stacks) | Allocate a kernel stack with an unmapped guard page and switch to it; reclaim bootloader memory once Limine data is no longer needed. | **PAID 2026-12-11:** `src/mm/stack.rs` maps a 64 KiB stack of fresh frames at `0xffffd00000000000` with unmapped guard pages on both sides; boot switches to it after the heap (`boot_on_kernel_stack`). Evidence: `[TEST] kernel-stack-guard` PASS; new QEMU case `exc-stack-guard` (recursion overflow -> #DF on IST1). 18/18 QEMU cases, 58 unit tests, 0 warnings. |
 | D-19 | **Framebuffer mapped write-back, not write-combining** (no PAT setup); no CPUID probing for PAT/PGE/SMEP/SMAP/PCID. | **Low** (speed, hardening). | Later; SMEP/SMAP by **Phase 6** | Program PAT and map the framebuffer WC; probe and enable SMEP/SMAP when Ring 3 exists. | OPEN |
 | D-20 | **No git tags for verified phases;** only `phase-0/1/2` branches exist. | **Low** | Next verified phase | Tag verified commits (`phase-1-verified`, `phase-2-verified`, then Phase 3). | OPEN |
 | D-21 | **Serial driver could hang the kernel on a machine without a UART.** `write_byte` waited forever for the transmitter; many laptops (the HP g6 likely) have no COM1, and a bus that returns `0x00` for that port would have hung the first message. | **High on laptops** (kernel hang before any output). | **PAID 2026-12-10** | Scratch-register presence test, serial disabled if absent, bounded wait, an on-screen notice. QEMU case `no-serial` (`-nodefaults`, no UART) passes; a bus returning `0x00` cannot be reproduced in QEMU. | PAID (QEMU only) |

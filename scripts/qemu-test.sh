@@ -194,6 +194,10 @@ case_run exc-heap-guard max selftest-heap-guard pass "KERNEL EXCEPTION" \
 case_run exc-oom max selftest-oom pass "KERNEL PANIC" \
   "[SELFTEST] requesting more memory than the heap has" "memory allocation of 8388608 bytes failed" -- "KERNEL EXCEPTION"
 
+# Kernel stack overflow: the guard page faults, the #PF frame cannot be pushed, #DF runs on IST1.
+case_run exc-stack-guard max selftest-stack-guard pass "KERNEL EXCEPTION" \
+  "[SELFTEST] overflowing the kernel stack" "Vec  : 0x08  #DF"
+
 case_run exc-df max selftest-df pass "KERNEL EXCEPTION" \
   "[SELFTEST] triggering #DF" "Vec  : 0x08  #DF"
 

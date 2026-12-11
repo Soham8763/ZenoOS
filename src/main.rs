@@ -299,6 +299,23 @@ pub extern "C" fn _start() -> ! {
     kprintln!("[+] Heap:     {} MiB kernel heap active", mm::heap::HEAP_SIZE / (1024 * 1024));
     mm::heap::selftest();
 
+    // 4c. Debt D-18: leave Limine's unguarded stack for a kernel-owned one with guard pages.
+    if let Err(e) = mm::stack::init() {
+        panic!("kernel stack init failed: {:?}", e);
+    }
+    mm::stack::selftest();
+    serial_println!(
+        "[ZenoOS] Kernel stack: {} KiB at {:#x} (guard pages below and above). Switching.",
+        mm::stack::STACK_SIZE / 1024,
+        mm::stack::STACK_START
+    );
+    mm::stack::run_on_new_stack(boot_on_kernel_stack)
+}
+
+/// Second half of boot, running on the guarded kernel stack.
+extern "C" fn boot_on_kernel_stack() -> ! {
+    serial_println!("[ZenoOS] Now running on the guarded kernel stack.");
+
     // 5. Initialize the Local APIC (masks PIC, enables APIC, programs timer).
     arch::x86_64::apic::init_apic();
     match arch::x86_64::apic::mmio_selftest() {
@@ -350,6 +367,12 @@ pub extern "C" fn _start() -> ! {
     unsafe { asm!("int3", options(nomem, nostack)) };
     kprintln!("[+] #BP test passed — IDT is live.");
     serial_println!("[ZenoOS] #BP self-test passed.");
+
+    #[cfg(feature = "selftest-stack-guard")]
+    {
+        serial_println!("[SELFTEST] overflowing the kernel stack");
+        let _ = mm::stack::overflow(0);
+    }
 
     run_exception_selftest();
 
