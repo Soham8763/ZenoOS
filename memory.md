@@ -367,6 +367,9 @@
 
 ---
 
+### 📅 Entry 19: 2026-12-11 — ADR amendments from the review (delegated decisions)
+* ADR-0002 A1: capability denial returns an error code (`EPERM`/`EINVAL`) plus an audit record; never a fault. ADR-0006 A1: Guardian is a separate minimal Ring 3 service, not kernel and not `zenod`. ADR-0006 A2: exception policy by saved CS (RPL 0 halt, RPL 3 terminate process); Phase 6 deliverable with fault-injection tests. Decided by Claude under the owner's delegation; owner may overrule. Docs only: no code changed, no tests run.
+
 ### 📅 Entry 18: 2026-12-11 — ADR review (D-06) and kernel stack guard (D-18) (branch `feat/kernel-stack-guard`)
 * **ADR review:** the owner delegated the review of ADRs 0001-0004 and 0006 to Claude. Review notes were appended to each ADR (commit on `fix/review-findings-and-console`). No decision reversed. Open points: 0002 denial should be an error code, not a fault; 0006 does not say where Guardian runs (recommended: separate Ring 3 service) and the exception policy for Ring 3 faults is not yet implemented. Not an independent review.
 * **D-18:** boot now moves onto a kernel-owned 64 KiB stack with unmapped guard pages (`src/mm/stack.rs`). `exc-stack-guard` proves an overflow is reported as #DF (RSP in the guard page) instead of corrupting memory.

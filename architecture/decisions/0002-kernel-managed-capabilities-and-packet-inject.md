@@ -77,3 +77,10 @@ Reviewed by Claude on the owner's delegation ("do it yourself"). This is the sam
 - Clarify before Phase 6: the verification plan says an unprivileged raw transmit gives "`EPERM` or a General Protection Fault". Pick one. Recommendation: return an error code (`EPERM`-style) from the syscall and audit it; a fault would kill the process for an expected, recoverable denial.
 - "Non-extendable expiration timestamp" needs a monotonic kernel clock; the APIC tick counter (`TICK_COUNT`) is the current candidate but drifts and is per-boot only.
 - Raw network access depends on the Phase 5 NIC driver; the capability table itself is Phase 6.
+
+
+## Amendment 1 (2026-12-11)
+
+Decided by Claude under the owner's delegation ("take the decision which is needed for the overall project"). Refines the Decision section; nothing above is reversed. The owner may overrule.
+
+**A1. Denial is an error return, not a fault.** A syscall that lacks the required capability, or whose capability is expired, revoked or out of scope, returns a negative error code (`EPERM` for missing/revoked/expired, `EINVAL` for out-of-scope arguments) and writes an audit record. It never raises a CPU exception. The "General Protection Fault" alternative in the verification plan is removed. Reason: denial is an expected, recoverable event; killing the caller would hide it from a well-behaved process and make it hard to test.

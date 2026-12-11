@@ -60,3 +60,12 @@ Reviewed by Claude on the owner's delegation ("do it yourself"). This is the sam
   1. **Where Guardian runs is unspecified.** Decision 3 says "high-priority routines" without naming Ring 0 or Ring 3. Recommendation: a separate, minimal Ring 3 service with its own capabilities, never in the kernel and never in `zenod`, so an LLM-side failure cannot take it down and the kernel stays small.
   2. **Exception policy is not yet true in code.** Today every CPU exception halts the machine (correct for kernel faults). Decision 1 needs the dispatcher to distinguish a Ring 3 fault (terminate the process) from a Ring 0 fault (panic) using the saved CS; this is a Phase 6 deliverable and must have a fault-injection test, as the verification plan states.
 - IPC message limits and versioning format are still to be specified; they need their own ADR before any syscall is implemented.
+
+
+## Amendment 1 (2026-12-11)
+
+Decided by Claude under the owner's delegation ("take the decision which is needed for the overall project"). Refines the Decision section; nothing above is reversed. The owner may overrule.
+
+**A1. Guardian runs as a separate minimal Ring 3 service.** It is neither part of the kernel nor part of `zenod`. It holds only the capabilities it needs (alarm/notification adapters, a local sensor/button input), has no model-gateway access, and the kernel restarts it if it dies. LLM enrichment, if any, arrives as an optional message from `zenod` and is never required for dispatch. Reason: keeps Ring 0 small, and an AI-side failure cannot take the emergency path down.
+
+**A2. Exception policy by privilege level.** The exception dispatcher reads the saved `CS`: RPL 0 (kernel) means panic and halt as today; RPL 3 (user) means terminate that process, log it, notify its supervisor, and keep running. Until Ring 3 exists (Phase 6) every exception is treated as a kernel fault. Phase 6 must ship a fault-injection test for both paths, as the verification plan requires.
